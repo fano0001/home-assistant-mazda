@@ -312,7 +312,15 @@ class MazdaBinarySensorEntity(MazdaEntity, BinarySensorEntity):
 
     @property
     def is_on(self):
-        """Return the state of the binary sensor."""
+        """Return the state of the binary sensor, or None (unknown) once its field is gone.
+
+        ``is_supported`` decides at setup whether the entity is created. Checking
+        it again here keeps a later null or unsupported value from showing as
+        "off". The poll itself worked, so the entity stays available and reports
+        unknown; a failed poll still makes it unavailable.
+        """
+        if not self.entity_description.is_supported(self.data):
+            return None
         return self.entity_description.value_fn(self.data)
 
 

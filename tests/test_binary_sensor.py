@@ -1,17 +1,22 @@
-"""Tests for health binary sensor creation and the power-save sensor's values."""
+"""Tests for binary sensor creation, state after a field disappears, and power-save values."""
 
+import logging
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.mazda_cs import binary_sensor
 from custom_components.mazda_cs.binary_sensor import (
+    MazdaBinarySensorEntity,
     MazdaBinarySensorEntityDescription,
     MazdaHealthBinarySensorEntity,
 )
+from custom_components.mazda_cs.const import DOMAIN
 
 _VEHICLE = {
     "id": 1,
@@ -83,3 +88,114 @@ def test_power_save_mode(raw, supported, is_on) -> None:
 
     assert description.is_supported(data) is supported
     assert description.value_fn(data) is is_on
+
+
+def _binary_sensor(
+    hass: HomeAssistant, key: str, vehicle: dict
+) -> MazdaBinarySensorEntity:
+    entry = MockConfigEntry(domain=DOMAIN)
+    entry.add_to_hass(hass)
+    coordinator = DataUpdateCoordinator(
+        hass,
+        logging.getLogger(__name__),
+        name=DOMAIN,
+        update_method=AsyncMock(),
+        update_interval=None,
+        config_entry=entry,
+    )
+    coordinator.data = [{**_VEHICLE, **vehicle}]
+    description = next(d for d in binary_sensor.BINARY_SENSOR_ENTITIES if d.key == key)
+    return MazdaBinarySensorEntity(None, coordinator, 0, description)
+
+
+@pytest.mark.parametrize(
+    ("key", "vehicle", "set_field"),
+    [
+        (
+            "pw_sav_mode",
+            {"status": {"vehicleCondition": {"pwSavMode": 0}}},
+            lambda data, value: data["status"]["vehicleCondition"].update(
+                pwSavMode=value
+            ),
+        ),
+        (
+            "tns_lamp",
+            {"status": {"tnsLight": {"tnsLamp": 0}}},
+            lambda data, value: data["status"]["tnsLight"].update(tnsLamp=value),
+        ),
+        (
+            "ev_plugged_in",
+            {"isElectric": True, "evStatus": {"chargeInfo": {"pluggedIn": False}}},
+            lambda data, value: data["evStatus"]["chargeInfo"].update(
+                pluggedIn=value
+            ),
+        ),
+    ],
+)
+async def test_binary_sensor_unknown_when_field_disappears(
+    hass: HomeAssistant, key, vehicle, set_field
+) -> None:
+    """A null field after setup makes the sensor unknown instead of "off"."""
+    sensor = _binary_sensor(hass, key, vehicle)
+    assert sensor.available is True
+    assert sensor.is_on is False
+
+    set_field(sensor.coordinator.data[0], None)
+
+    assert sensor.available is True
+    assert sensor.is_on is None
+
+
+async def test_power_save_mode_unknown_when_unsupported_after_setup(
+    hass: HomeAssistant,
+) -> None:
+    """A later 2 (not supported) makes the power-save sensor unknown, not "off"."""
+    sensor = _binary_sensor(
+        hass, "pw_sav_mode", {"status": {"vehicleCondition": {"pwSavMode": 1}}}
+    )
+    assert sensor.is_on is True
+
+    sensor.coordinator.data[0]["status"]["vehicleCondition"]["pwSavMode"] = 2
+
+    assert sensor.available is True
+    assert sensor.is_on is None
+
+
+async def test_binary_sensor_unavailable_when_coordinator_fails(
+    hass: HomeAssistant,
+) -> None:
+    """A failed poll, not a missing field, is what makes the sensor unavailable."""
+    sensor = _binary_sensor(
+        hass, "pw_sav_mode", {"status": {"vehicleCondition": {"pwSavMode": 0}}}
+    )
+    sensor.coordinator.last_update_success = False
+
+    assert sensor.available is False
+
+
+async def test_setup_skips_binary_sensors_unsupported_at_setup(
+    hass: HomeAssistant,
+) -> None:
+    """Only sensors that pass is_supported at setup exist, so only they can turn unknown."""
+    wanted = ("pw_sav_mode", "tns_lamp")
+    sensor = _binary_sensor(
+        hass,
+        "pw_sav_mode",
+        {"status": {"vehicleCondition": {"pwSavMode": 2}, "tnsLight": {"tnsLamp": 0}}},
+    )
+    entry = SimpleNamespace(
+        runtime_data=SimpleNamespace(
+            client=None,
+            coordinator=sensor.coordinator,
+            health_coordinator=MagicMock(),
+            health_report_available=False,
+        )
+    )
+    descriptions = [
+        d for d in binary_sensor.BINARY_SENSOR_ENTITIES if d.key in wanted
+    ]
+    added = []
+    with patch.object(binary_sensor, "BINARY_SENSOR_ENTITIES", descriptions):
+        await binary_sensor.async_setup_entry(hass, entry, added.extend)
+
+    assert [e.entity_description.key for e in added] == ["tns_lamp"]

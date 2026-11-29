@@ -520,15 +520,14 @@ class MazdaSensorEntity(MazdaEntity, SensorEntity):
         self._attr_unique_id = f"{self.vin}_{description.key}"
 
     @property
-    def available(self) -> bool:
-        """Return False once the field this sensor reads is gone or out of range.
-
-        ``is_supported`` decides at setup whether the entity is created; checking
-        it again here keeps a later null frame from raising in ``native_value``.
-        """
-        return super().available and self.entity_description.is_supported(self.data)
-
-    @property
     def native_value(self) -> StateType:
-        """Return the state of the sensor."""
+        """Return the state of the sensor, or None (unknown) once its field is gone.
+
+        ``is_supported`` decides at setup whether the entity is created. Checking
+        it again here keeps a later null or out-of-range value from raising in
+        ``value``. The poll itself worked, so the entity stays available and
+        reports unknown; a failed poll still makes it unavailable.
+        """
+        if not self.entity_description.is_supported(self.data):
+            return None
         return self.entity_description.value(self.data)
