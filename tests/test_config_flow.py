@@ -295,15 +295,97 @@ async def test_reauth_manual_paste(hass: HomeAssistant, mock_setup_entry) -> Non
     assert entry.data["token"]["access_token"] == token["access_token"]
 
 
-async def _finish_manual(hass: HomeAssistant, region: str = "MNAO") -> dict:
+async def test_reauth_with_other_account_aborts(
+    hass: HomeAssistant, mock_setup_entry
+) -> None:
+    """Signing in as a different account during reauth leaves the entry untouched."""
+    entry = _entry("MNAO")  # unique_id "sub-MNAO", not the token's sub
+    entry.add_to_hass(hass)
+
+    result = await _start_reauth(hass, entry)
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "auth_manual"}
+    )
+    authorize_url = result["description_placeholders"]["authorize_url"]
+
+    with patch(_RESOLVE_EXTERNAL_DATA, return_value=_token()):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {"callback_url": _callback_url(authorize_url, code="auth-code")},
+        )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "wrong_account"
+    assert await _abort_text(hass, result)
+    assert entry.unique_id == "sub-MNAO"
+    assert entry.data["token"] == TOKEN
+    mock_setup_entry.assert_not_called()
+
+
+async def _finish_manual(
+    hass: HomeAssistant, region: str = "MNAO", token: dict | None = None
+) -> dict:
     """Run the manual sign-in through to the account lookups."""
     result = await _start_manual(hass, region)
     authorize_url = result["description_placeholders"]["authorize_url"]
-    with patch(_RESOLVE_EXTERNAL_DATA, return_value=_token()):
+    with patch(_RESOLVE_EXTERNAL_DATA, return_value=token or _token()):
         return await hass.config_entries.flow.async_configure(
             result["flow_id"],
             {"callback_url": _callback_url(authorize_url, code="auth-code")},
         )
+
+
+async def test_same_account_twice_aborts(
+    hass: HomeAssistant, mock_client, mock_setup_entry
+) -> None:
+    """A second setup of an account that already has an entry is refused."""
+    MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=_SUB,
+        data={"auth_implementation": DOMAIN, "region": "MNAO", "token": dict(TOKEN)},
+        version=2,
+        minor_version=5,
+    ).add_to_hass(hass)
+
+    result = await _finish_manual(hass)
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+    assert await _abort_text(hass, result)
+    assert len(hass.config_entries.async_entries(DOMAIN)) == 1
+    # Refused before any Mazda lookup
+    mock_client.get_user_info.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "access_token",
+    [
+        pytest.param("not-a-jwt", id="undecodable"),
+        pytest.param(
+            jwt.encode({"name": "x"}, "test-signing-key-" * 2, algorithm="HS256"),
+            id="no-sub",
+        ),
+        pytest.param(None, id="missing"),
+    ],
+)
+async def test_token_without_account_id_aborts(
+    hass: HomeAssistant, mock_client, mock_setup_entry, access_token
+) -> None:
+    """A token that does not name the account (JWT sub) aborts with oauth_error."""
+    token = _token()
+    if access_token is None:
+        del token["access_token"]
+    else:
+        token["access_token"] = access_token
+
+    result = await _finish_manual(hass, token=token)
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "oauth_error"
+    assert await _abort_text(hass, result)
+    assert not hass.config_entries.async_entries(DOMAIN)
+    mock_client.get_user_info.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
