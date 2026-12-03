@@ -95,18 +95,6 @@
             "driver_door": {
                 "name": "Fahrertür"
             },
-            "ev_plugged_in": {
-                "name": "Eingesteckt"
-            },
-            "ev_battery_heater_on": {
-                "name": "Batterieheizung"
-            },
-            "ev_battery_heater_auto": {
-                "name": "Batterieheizung (Auto)"
-            },
-            "hood": {
-                "name": "Motorhaube"
-            },
             "passenger_door": {
                 "name": "Beifahrertür"
             },
@@ -119,8 +107,20 @@
             "trunk": {
                 "name": "Kofferraum"
             },
+            "hood": {
+                "name": "Motorhaube"
+            },
             "fuel_lid": {
                 "name": "Tankdeckel"
+            },
+            "ev_plugged_in": {
+                "name": "Eingesteckt"
+            },
+            "ev_battery_heater_on": {
+                "name": "Batterieheizung"
+            },
+            "ev_battery_heater_auto": {
+                "name": "Batterieheizung (Auto)"
             },
             "front_left_tire_pressure_warning": {
                 "name": "Reifendruckwarnung vorne links"
@@ -172,23 +172,23 @@
             }
         },
         "button": {
-            "refresh_vehicle_status": {
-                "name": "Status aktualisieren"
-            },
             "start_engine": {
                 "name": "Motor starten"
             },
             "stop_engine": {
                 "name": "Motor ausschalten"
             },
-            "turn_off_hazard_lights": {
-                "name": "Warnblinklicht ausschalten"
-            },
             "turn_on_hazard_lights": {
                 "name": "Warnblinklicht einschalten"
             },
+            "turn_off_hazard_lights": {
+                "name": "Warnblinklicht ausschalten"
+            },
             "flash_lights": {
                 "name": "Lichter aufblinken lassen"
+            },
+            "refresh_vehicle_status": {
+                "name": "Status aktualisieren"
             }
         },
         "climate": {
@@ -225,30 +225,6 @@
             }
         },
         "sensor": {
-            "ev_charge_level": {
-                "name": "Batterieladestand"
-            },
-            "ev_remaining_charging_time": {
-                "name": "Verbleibende Ladezeit (AC)"
-            },
-            "ev_quick_charge_time": {
-                "name": "Verbleibende Schnellladezeit"
-            },
-            "ev_remaining_range": {
-                "name": "Reichweite"
-            },
-            "ev_remaining_range_bev": {
-                "name": "Reichweite elektrisch"
-            },
-            "front_left_tire_pressure": {
-                "name": "Reifendruck vorne links"
-            },
-            "front_right_tire_pressure": {
-                "name": "Reifendruck vorne rechts"
-            },
-            "fuel_distance_remaining": {
-                "name": "Reichweite Benzin"
-            },
             "vehicle_status_timestamp": {
                 "name": "Fahrzeugstatus zuletzt aktualisiert"
             },
@@ -258,8 +234,17 @@
             "fuel_remaining_percentage": {
                 "name": "Tankfüllstand in %"
             },
+            "fuel_distance_remaining": {
+                "name": "Reichweite Benzin"
+            },
             "odometer": {
                 "name": "Kilometerstand"
+            },
+            "front_left_tire_pressure": {
+                "name": "Reifendruck vorne links"
+            },
+            "front_right_tire_pressure": {
+                "name": "Reifendruck vorne rechts"
             },
             "rear_left_tire_pressure": {
                 "name": "Reifendruck hinten links"
@@ -269,6 +254,21 @@
             },
             "tire_pressure_timestamp": {
                 "name": "Reifendruck zuletzt aktualisiert"
+            },
+            "ev_charge_level": {
+                "name": "Batterieladestand"
+            },
+            "ev_remaining_range": {
+                "name": "Reichweite"
+            },
+            "ev_remaining_charging_time": {
+                "name": "Verbleibende Ladezeit (AC)"
+            },
+            "ev_quick_charge_time": {
+                "name": "Verbleibende Schnellladezeit"
+            },
+            "ev_remaining_range_bev": {
+                "name": "Reichweite elektrisch"
             },
             "drive1_drive_time": {
                 "name": "Fahrt 1 Fahrzeit"
@@ -342,26 +342,26 @@
     },
     "services": {
         "send_poi": {
+            "name": "POI senden",
             "description": "Sendet einen GPS-Standort als POI (Point of Interest) an das Navigationssystem des Fahrzeugs. Erfordert eine Navigations-SD-Karte im Fahrzeug.",
             "fields": {
                 "device_id": {
-                    "description": "Das Fahrzeug, an das der GPS-Standort gesendet werden soll.",
-                    "name": "Fahrzeug"
+                    "name": "Fahrzeug",
+                    "description": "Das Fahrzeug, an das der GPS-Standort gesendet werden soll."
                 },
                 "latitude": {
-                    "description": "Der Breitengrad des zu sendenden Standorts.",
-                    "name": "Breitengrad"
+                    "name": "Breitengrad",
+                    "description": "Der Breitengrad des zu sendenden Standorts."
                 },
                 "longitude": {
-                    "description": "Der Längengrad des zu sendenden Standorts.",
-                    "name": "Längengrad"
+                    "name": "Längengrad",
+                    "description": "Der Längengrad des zu sendenden Standorts."
                 },
                 "poi_name": {
-                    "description": "Ein benutzerfreundlicher Name für den Standort.",
-                    "name": "POI-Name"
+                    "name": "POI-Name",
+                    "description": "Ein benutzerfreundlicher Name für den Standort."
                 }
-            },
-            "name": "POI senden"
+            }
         }
     }
 }
