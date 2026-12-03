@@ -38,8 +38,13 @@ TOKEN = {
 }
 
 
-def _entry(region: str) -> MockConfigEntry:
-    data = {"auth_implementation": DOMAIN, "region": region, "token": dict(TOKEN)}
+def _entry(region: str, **extra_data: str) -> MockConfigEntry:
+    data = {
+        "auth_implementation": DOMAIN,
+        "region": region,
+        "token": dict(TOKEN),
+        **extra_data,
+    }
     return MockConfigEntry(
         domain=DOMAIN,
         unique_id=f"sub-{region}",
@@ -79,6 +84,35 @@ async def test_reauth_authorizes_against_entry_region(
     assert OAUTH2_HOSTS[region] in url
     assert OAUTH2_AUTH[region]["tenant_id"] in url
     assert OAUTH2_AUTH[region]["client_id"] in url
+
+
+@pytest.mark.parametrize(
+    ("stored", "ui_locales", "country"),
+    [
+        # The entry's chosen country and language win over hass.config.
+        ({"country": "AT", "language": "de"}, "de-AT", "AT"),
+        # An entry without a choice keeps inferring from hass.config (en, DE).
+        ({}, "en-IE", "DE"),
+    ],
+)
+async def test_reauth_signs_in_with_entry_locale(
+    hass: HomeAssistant, stored: dict, ui_locales: str, country: str
+) -> None:
+    """Reauth sends the entry's stored country and language to B2C."""
+    hass.config.language = "en"
+    hass.config.country = "DE"
+    entry = _entry("MME", **stored)
+    entry.add_to_hass(hass)
+
+    result = await _start_reauth(hass, entry)
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "auth"}
+    )
+
+    query = URL(result["url"]).query
+    assert query["ui_locales"] == ui_locales
+    assert query["country"] == country
 
 
 async def test_setup_ignores_other_entry_implementation(hass: HomeAssistant) -> None:

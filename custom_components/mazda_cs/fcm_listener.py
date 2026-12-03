@@ -11,7 +11,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from .const import CONF_FCM_CREDENTIALS
-from .locales import resolve_locale
+from .locales import configured_locale
 from .pymazda.connection import tail
 
 try:
@@ -184,11 +184,7 @@ class MazdaFcmListener:
             tail(effective_partner1_id),
             tail(self._conductor_device_id),
         )
-        resolved = resolve_locale(
-            self._region,
-            self._hass.config.language,
-            self._hass.config.country,
-        )
+        resolved = configured_locale(self._hass, self._region, self._entry.data)
         await self._client.register_with_conductor(
             self._region,
             language=resolved.language,

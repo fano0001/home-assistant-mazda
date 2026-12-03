@@ -25,6 +25,7 @@ from .const import (
     DOMAIN,
     MAZDA_REGIONS,
 )
+from .locales import ResolvedLocale, configured_locale
 from .oauth import MazdaOAuth2Implementation
 from .pymazda.client import Client as MazdaAPI
 from .pymazda.connection import mask_email
@@ -92,6 +93,7 @@ class MazdaOAuth2FlowHandler(
         """Initialize the Mazda config flow."""
         super().__init__()
         self._region: str | None = None
+        self._locale: ResolvedLocale | None = None
         self._enable_push: bool = True
         self._authorize_url: str | None = None
         self._expected_state: str | None = None
@@ -132,8 +134,24 @@ class MazdaOAuth2FlowHandler(
         # that the token exchange must send, so replacing it after an authorize
         # URL was issued would fail the exchange with invalid_grant.
         if self.flow_impl is None:
-            self.flow_impl = MazdaOAuth2Implementation(self.hass, self._region)
+            self._locale = self._resolve_flow_locale()
+            self.flow_impl = MazdaOAuth2Implementation(
+                self.hass, self._region, self._locale
+            )
         return await self.async_step_pick_method()
+
+    def _resolve_flow_locale(self) -> ResolvedLocale:
+        """Return the country and language this flow signs in with.
+
+        A reauth keeps the entry's stored choice, unless it switched region: a
+        country chosen for another region does not apply.
+        """
+        data: Mapping[str, Any] = {}
+        if self.source == SOURCE_REAUTH:
+            reauth_data = self._get_reauth_entry().data
+            if reauth_data.get(CONF_REGION) == self._region:
+                data = reauth_data
+        return configured_locale(self.hass, self._region, data)
 
     async def async_step_pick_method(
         self, _: dict[str, Any] | None = None
@@ -317,11 +335,14 @@ class MazdaOAuth2FlowHandler(
         # getUserInfo only needs auth + enc keys, not a session ID, so this does
         # not attach(). attach() here may trigger "multiple devices detected",
         # but needs further evaluation.
+        locale = self._locale or self._resolve_flow_locale()
         client = MazdaAPI(
             user_id,
             self._region,
             _token_provider,
             websession=aiohttp_client.async_get_clientsession(self.hass),
+            locale=locale.locale,
+            iso_locale=locale.ui_locale,
         )
 
         # If getUserInfo fails, abort instead of creating an entry that only

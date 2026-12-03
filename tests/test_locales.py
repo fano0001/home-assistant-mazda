@@ -4,23 +4,33 @@ Azure AD B2C's sign-in journey feeds ``ui_locales`` and ``country`` into the
 ``OtpFunc-SendCode`` claims exchange, so a value Mazda does not recognise surfaces as
 an opaque ``InternalServerError`` on the verification-code page rather than as a
 validation error. The expectations below are transcribed from
-``assets/appdata/getCountryAndLocale.json`` in MyMazda 9.5.0: every ``locale`` this
+``assets/appdata/getCountryAndLocale.json`` (identical in MyMazda 9.5.0 and 10.1.0): every ``locale`` this
 resolver can emit has to be a pair the app itself offers.
 
 Note the two values are distinct in Europe — an English-speaking user in Germany gets
 ``ui_locales=en-IE`` (the market's canonical English tag) but ``country=DE``.
 """
 
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
 import pytest
+from homeassistant.core import HomeAssistant
 
 from custom_components.mazda_cs.locales import (
+    CHOICE_REGIONS,
     MME_COUNTRIES,
     MME_ISO_LOCALES,
     MME_ISO_OVERRIDES,
     UI_LOCALE_ALIASES,
+    configured_locale,
+    country_options,
+    language_options,
     resolve_locale,
 )
-from custom_components.mazda_cs.pymazda.connection import REGION_CONFIG
+from custom_components.mazda_cs.oauth import MazdaOAuth2Implementation
+from custom_components.mazda_cs.pymazda.client import Client
+from custom_components.mazda_cs.pymazda.connection import REGION_CONFIG, Connection
 
 # (region, hass.config.language, hass.config.country, ui_locales, country, locale)
 RESOLUTIONS = [
@@ -133,3 +143,141 @@ def test_mme_covers_every_language_and_market():
 
             assert resolved.locale == f"{language}-{country}"
             assert resolved.ui_locale in known
+
+
+def test_options_offer_exactly_the_apps_pairs():
+    """The pickers offer the app's 1037 pairs, and each resolves to itself.
+
+    1032 MME pairs (43 markets x 24 languages), two for Canada, one each elsewhere.
+    """
+    pairs = 0
+    for region in REGION_CONFIG:
+        for country in country_options(region):
+            for language in language_options(region, country):
+                resolved = resolve_locale(region, language, country)
+
+                assert resolved.locale == f"{language}-{country}"
+                pairs += 1
+
+    assert pairs == 1037
+
+
+@pytest.mark.parametrize("region", sorted(REGION_CONFIG))
+def test_only_choice_regions_offer_a_choice(region):
+    """Regions outside CHOICE_REGIONS offer a single country and language."""
+    pairs = sum(
+        len(language_options(region, country)) for country in country_options(region)
+    )
+
+    assert (pairs > 1) == (region in CHOICE_REGIONS)
+
+
+def test_option_labels_follow_the_app():
+    """Display names come from the app's table, Belgium's "Vlaams" included."""
+    assert country_options("MME")["AT"] == "Österreich"
+    assert language_options("MME", "NL")["nl"] == "Nederlands"
+    assert language_options("MME", "BE")["nl"] == "Vlaams"
+    assert language_options("MCI") == {"en": "English", "fr": "Français"}
+    assert country_options("MJO") == {"JP": "日本"}
+
+
+@pytest.mark.parametrize(
+    ("region", "language", "country", "header"),
+    [
+        ("MNAO", None, None, "us"),
+        ("MCI", "fr", "CA", "ca"),
+        ("MJO", None, None, "jp"),
+        ("MA", None, None, "au"),
+        ("MME", "de", "AT", "at"),
+        ("MME", "en", "GB", "gb"),
+    ],
+)
+def test_region_header_is_the_selected_country(region, language, country, header):
+    """The app sends the selected country, lower-cased, as the ``region`` header."""
+    assert resolve_locale(region, language, country).region_header == header
+
+
+@pytest.mark.parametrize("region", ["MNAO", "MCI", "MJO", "MA"])
+def test_region_header_matches_current_non_eu_value(region):
+    """Outside Europe the selected country equals today's static header."""
+    assert (
+        resolve_locale(region).region_header == REGION_CONFIG[region]["region_header"]
+    )
+
+
+# --- Where the chosen locale is sent -------------------------------------------------
+
+HASS_CONFIG = SimpleNamespace(config=SimpleNamespace(language="en", country="DE"))
+
+
+@pytest.mark.parametrize(
+    ("data", "locale"),
+    [
+        ({"country": "AT", "language": "de"}, "de-AT"),
+        # Entries created before the choice existed infer from hass.config.
+        ({}, "en-DE"),
+        ({"country": "", "language": ""}, "en-DE"),
+    ],
+)
+def test_configured_locale_prefers_the_stored_choice(data, locale):
+    """A stored country and language win; without one, hass.config is used."""
+    assert configured_locale(HASS_CONFIG, "MME", data).locale == locale
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_connection_headers_follow_the_chosen_locale(legacy):
+    """Both the MC and the Kintaro connection send the chosen locale, as the app does."""
+    conn = Connection(
+        "test-sub", "MME", AsyncMock(), websession=AsyncMock(), legacy=legacy,
+        locale="de-AT",
+    )  # fmt: skip
+
+    assert (conn.region_header, conn.locale, conn.language) == ("at", "de-AT", "de")
+
+
+@pytest.mark.parametrize("region", sorted(REGION_CONFIG))
+def test_connection_headers_default_to_region_config(region):
+    """Without a locale, the headers stay at their REGION_CONFIG values."""
+    conn = Connection("test-sub", region, AsyncMock(), websession=AsyncMock())
+
+    assert conn.region_header == REGION_CONFIG[region]["region_header"]
+    assert conn.locale == REGION_CONFIG[region]["locale"]
+
+
+@pytest.mark.parametrize(
+    ("region", "locale", "iso_locale", "sent"),
+    [
+        # attach sends the market's isoLocale (Serbian script-qualified) and the
+        # selected country.
+        ("MME", "de-AT", "de-AT", ("de-AT", "AT")),
+        ("MME", "en-DE", "en-IE", ("en-IE", "DE")),
+        ("MME", "sr-ME", "sr-Latn-ME", ("sr-Latn-ME", "ME")),
+        ("MCI", "fr-CA", "fr-CA", ("fr-CA", "CA")),
+        ("MNAO", None, None, ("en-US", "US")),
+    ],
+)
+async def test_attach_sends_the_chosen_locale(region, locale, iso_locale, sent):
+    """attach carries the same locale and country the app sends."""
+    client = Client(
+        "test-sub", region, AsyncMock(), websession=AsyncMock(),
+        locale=locale, iso_locale=iso_locale,
+    )  # fmt: skip
+    client.controller = AsyncMock()
+    client.controller.attach.return_value = {}
+
+    await client.attach()
+
+    client.controller.attach.assert_awaited_once_with(*sent, fcm_token=None)
+
+
+async def test_authorize_request_uses_the_chosen_locale(hass: HomeAssistant):
+    """The sign-in request carries the chosen locale rather than hass.config's."""
+    hass.config.language = "en"
+    hass.config.country = "DE"
+    chosen = resolve_locale("MME", "de", "AT")
+
+    data = MazdaOAuth2Implementation(hass, "MME", chosen).extra_authorize_data
+    inferred = MazdaOAuth2Implementation(hass, "MME").extra_authorize_data
+
+    assert (data["ui_locales"], data["country"]) == ("de-AT", "AT")
+    assert (inferred["ui_locales"], inferred["country"]) == ("en-IE", "DE")

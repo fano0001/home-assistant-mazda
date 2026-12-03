@@ -83,7 +83,7 @@ REGION_CONFIG = {
     "MME": {
         "app_code": "365747628595648782737",  # MC_APP_CODE from MME_core_config.json
         "base_url": "https://hgs2iveu.mazda.com/",
-        # eu region_header working, but apk sends user selected countryCode
+        # Fallback only: the app sends the selected country (Connection ``locale``).
         "region_header": "eu",
         "locale": "en-IE",
     },
@@ -255,7 +255,11 @@ class Connection:
         session_refresh_provider=None,
         websession=None,
         legacy=False,
-    ):  # noqa: D107
+        locale=None,
+    ):
+        """``locale`` is the selected ``<language>-<COUNTRY>``. The app sends it as the
+        ``locale`` header and the country, lower-cased, as the ``region`` header; when
+        omitted, both come from REGION_CONFIG."""
         self.access_token_provider = access_token_provider
         self.session_refresh_provider = session_refresh_provider
 
@@ -263,8 +267,12 @@ class Connection:
             region_config = REGION_CONFIG[region]
             self.app_code = region_config["app_code"]
             self.base_url = region_config["base_url"]
-            self.region_header = region_config["region_header"]
-            self.locale = region_config["locale"]
+            if locale:
+                self.locale = locale
+                self.region_header = locale.split("-")[1].lower()
+            else:
+                self.locale = region_config["locale"]
+                self.region_header = region_config["region_header"]
             # Language subtag of the locale, matching the app (LocaleUtils m.e()).
             self.language = self.locale.split("-")[0]
             self.cert_sig = SHA256_CERT_SIG

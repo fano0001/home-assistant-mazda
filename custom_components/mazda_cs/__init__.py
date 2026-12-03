@@ -47,6 +47,7 @@ from .const import (
 )
 from .fcm_listener import MazdaFcmListener
 from .pymazda.push._conductor import conductor_device_id_from_user_sub
+from .locales import configured_locale
 from .oauth import MazdaOAuth2Implementation
 from .pymazda.client import Client as MazdaAPI
 from .pymazda.connection import mask_email, tail
@@ -305,11 +306,12 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
 async def async_setup_entry(hass: HomeAssistant, entry: MazdaConfigEntry) -> bool:
     """Set up Mazda Connected Services from a config entry."""
     region = entry.data[CONF_REGION]
+    locale = configured_locale(hass, region, entry.data)
 
     # Build the implementation from *this* entry's region rather than reading it
     # back out of the OAuth registry: ``impl.domain`` is always DOMAIN, so the
     # registry holds a single slot for the whole integration.
-    implementation = MazdaOAuth2Implementation(hass, region)
+    implementation = MazdaOAuth2Implementation(hass, region, locale)
     config_entry_oauth2_flow.async_register_implementation(
         hass,
         DOMAIN,
@@ -359,7 +361,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: MazdaConfigEntry) -> boo
         _LOGGER.error("No 'sub' claim in access token — cannot identify user")
 
     _LOGGER.debug(
-        "Using sub=%s as device identity for region=%s", tail(user_sub), region
+        "Using sub=%s as device identity for region=%s, locale=%s",
+        tail(user_sub),
+        region,
+        locale.locale,
     )
 
     auth = MazdaAuth(session)
@@ -370,6 +375,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: MazdaConfigEntry) -> boo
         access_token_provider=auth.async_get_access_token,
         websession=websession,
         use_cached_vehicle_list=True,
+        locale=locale.locale,
+        iso_locale=locale.ui_locale,
     )
 
     async def async_update_data():

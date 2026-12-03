@@ -16,26 +16,81 @@ table and they are *not* interchangeable:
     Europe but ``en-GB`` in the UK, ``de-DE``/``de-CH``/``de-AT`` for German. Sent as
     ``ui_locales``.
 
-Home Assistant has no country/language picker of its own for this integration, so we
-derive both from ``hass.config`` and fall back to the region default in
-``REGION_CONFIG`` whenever that does not yield a combination Mazda actually offers.
+The app asks for country and language on first launch, and the vehicle's VIN has to
+come from the selected country of residence. Regions offering a choice (Europe and
+Canada) therefore ask the user, using the options below. ``hass.config`` only seeds
+the suggested defaults. Whatever the input, the resolver falls back to the region
+default in ``REGION_CONFIG`` whenever it does not yield a combination Mazda actually
+offers.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
+
+from homeassistant.const import CONF_COUNTRY, CONF_LANGUAGE
+from homeassistant.core import HomeAssistant
 
 from .pymazda.connection import REGION_CONFIG
 
-# MME markets, from assets/appdata/getCountryAndLocale.json (MyMazda 9.5.0).
-MME_COUNTRIES = frozenset(
-    {
-        "AD", "AL", "AT", "BA", "BE", "BG", "CH", "CY", "CZ", "DE", "DK", "EE",
-        "ES", "FI", "FO", "FR", "GB", "GR", "HR", "HU", "IE", "IS", "IT", "LI",
-        "LT", "LU", "LV", "MC", "MD", "ME", "MK", "MT", "NL", "NO", "PL", "PT",
-        "RO", "RS", "SE", "SI", "SK", "SM", "XK",
-    }
-)  # fmt: skip
+# MME markets and their display names, in the app's order, from
+# assets/appdata/getCountryAndLocale.json (identical in MyMazda 9.5.0 and 10.1.0).
+MME_COUNTRY_NAMES = {
+    "BE": "België / Belgique",
+    "BA": "Bosna i Hercegovina",
+    "BG": "България",
+    "MK": "Северна Македонија",
+    "CZ": "Česká republika",
+    "ME": "Crna Gora",
+    "CY": "Cyprus/Κύπρος",
+    "DK": "Danmark",
+    "DE": "Deutschland",
+    "EE": "Eesti",
+    "GR": "Ελλάδα",
+    "ES": "España",
+    "FR": "France",
+    "LI": "Fürstentum Liechtenstein",
+    "FO": "Føroyar",
+    "HR": "Hrvatska",
+    "IE": "Ireland",
+    "IS": "Ísland",
+    "IT": "Italia",
+    "XK": "Kosova",
+    "LV": "Latvija",
+    "LT": "Lietuva",
+    "LU": "Luxembourg",
+    "HU": "Magyarország",
+    "MT": "Malta",
+    "NL": "Nederland",
+    "NO": "Norge",
+    "AT": "Österreich",
+    "PL": "Polska",
+    "PT": "Portugal",
+    "AD": "Principat d'Andorra",
+    "MC": "Principauté de Monaco",
+    "SM": "Repubblica di San Marino",
+    "MD": "Republica Moldova",
+    "RO": "România",
+    "AL": "Shqipëri",
+    "SI": "Slovenija",
+    "SK": "Slovensko",
+    "RS": "Srbija",
+    "CH": "Suisse / Schweiz / Svizzera",
+    "FI": "Suomi",
+    "SE": "Sverige",
+    "GB": "United Kingdom",
+}
+MME_COUNTRIES = frozenset(MME_COUNTRY_NAMES)
+
+# Display names of the single-country regions, from the same table.
+SINGLE_COUNTRY_NAMES = {
+    "MNAO": "United States",
+    "MCI": "Canada",
+    "MJO": "日本",
+    "MA": "Australia",
+}
 
 # Language subtag -> isoLocale used in most MME markets.
 MME_ISO_LOCALES = {
@@ -83,6 +138,42 @@ MME_ISO_OVERRIDES = {
     ("sr", "ME"): "sr-ME",
 }
 
+# Language display names, in the app's order. Every MME market offers all of them.
+LANGUAGE_NAMES = {
+    "bg": "български",
+    "cs": "Čeština",
+    "da": "Dansk",
+    "de": "Deutsch",
+    "et": "Eesti",
+    "el": "Ελληνικά",
+    "en": "English",
+    "es": "Español",
+    "fr": "Français",
+    "hr": "Hrvatski",
+    "it": "Italiano",
+    "lv": "Latviešu valoda",
+    "lt": "Lietuvių kalba",
+    "hu": "Magyar",
+    "nl": "Nederlands",
+    "nb": "Norsk bokmål",
+    "pl": "Polski",
+    "pt": "Português",
+    "ro": "Română",
+    "sk": "Slovenčina",
+    "sl": "Slovenščina",
+    "sr": "Srpski jezik",
+    "fi": "Suomi",
+    "sv": "Svenska",
+    "ja": "日本語",
+}
+# The app labels Dutch "Vlaams" for Belgium only.
+LANGUAGE_NAME_OVERRIDES = {("nl", "BE"): "Vlaams"}
+
+# Regions whose users choose a country and/or language. Every other region offers a
+# single country with a single language.
+CHOICE_REGIONS = frozenset({"MME", "MCI"})
+MCI_LANGUAGES = ("en", "fr")
+
 # ui_locales only — B2C wants the script-qualified Serbian forms (AuthParams.b()).
 UI_LOCALE_ALIASES = {"sr-RS": "sr-Latn-RS", "sr-ME": "sr-Latn-ME"}
 
@@ -92,15 +183,22 @@ class ResolvedLocale:
     """The locale values one config entry sends to Mazda."""
 
     locale: str
-    """``<language>-<COUNTRY>`` — API ``locale`` header, and source of ``country``."""
+    """``<language>-<COUNTRY>`` — API ``locale`` header and Conductor ``locale``."""
 
     ui_locale: str
-    """Canonical market tag for ``ui_locales``, Serbian script-qualified."""
+    """Canonical market tag, Serbian script-qualified — ``ui_locales`` and the attach
+    body's ``locale`` (the app sends the same aliased isoLocale to both)."""
 
     @property
     def country(self) -> str:
-        """ISO country — ``country`` and ``default_international_phone_code``."""
+        """ISO country — authorize ``country`` and ``default_international_phone_code``,
+        and the attach body's ``country``."""
         return self.locale.split("-")[1]
+
+    @property
+    def region_header(self) -> str:
+        """API ``region`` header — the app sends the selected country, lower-cased."""
+        return self.country.lower()
 
     @property
     def language(self) -> str:
@@ -109,24 +207,28 @@ class ResolvedLocale:
         return self.locale.split("-")[0]
 
 
-def _language_subtag(ha_language: str | None) -> str | None:
-    """Return the first subtag of an HA language code ("pt-BR" -> "pt")."""
-    return ha_language.split("-")[0].lower() if ha_language else None
+def _language_subtag(language: str | None) -> str | None:
+    """Return the first subtag of a language code ("pt-BR" -> "pt")."""
+    return language.split("-")[0].lower() if language else None
 
 
 def resolve_locale(
     region: str,
-    ha_language: str | None = None,
-    ha_country: str | None = None,
+    language: str | None = None,
+    country: str | None = None,
 ) -> ResolvedLocale:
-    """Resolve the locale for a region, falling back to the region default."""
+    """Resolve the locale for a region, falling back to the region default.
+
+    ``language`` and ``country`` are the user's choice, or ``hass.config`` values when
+    suggesting defaults; any language tag resolves by its first subtag.
+    """
     default = REGION_CONFIG[region]["locale"]
-    language = _language_subtag(ha_language)
+    language = _language_subtag(language)
 
     if region == "MME":
         if language not in MME_ISO_LOCALES:
             language = default.split("-")[0]
-        country = (ha_country or "").upper()
+        country = (country or "").upper()
         if country not in MME_COUNTRIES:
             # No usable country: fall back to the canonical market for the language
             # (it -> IT, fr -> FR) rather than defaulting to IE.
@@ -143,3 +245,38 @@ def resolve_locale(
         locale = iso_locale = default
 
     return ResolvedLocale(locale, UI_LOCALE_ALIASES.get(iso_locale, iso_locale))
+
+
+def configured_locale(
+    hass: HomeAssistant, region: str, data: Mapping[str, Any]
+) -> ResolvedLocale:
+    """Resolve the country and language stored in ``data`` (an entry's data).
+
+    Entries created before the choice existed store neither; they keep resolving from
+    ``hass.config`` until the user confirms a choice.
+    """
+    if data.get(CONF_COUNTRY):
+        return resolve_locale(region, data.get(CONF_LANGUAGE), data[CONF_COUNTRY])
+    return resolve_locale(region, hass.config.language, hass.config.country)
+
+
+def country_options(region: str) -> dict[str, str]:
+    """Return ``{country code: display name}`` for a region, in the app's order."""
+    if region == "MME":
+        return dict(MME_COUNTRY_NAMES)
+    return {resolve_locale(region).country: SINGLE_COUNTRY_NAMES[region]}
+
+
+def language_options(region: str, country: str | None = None) -> dict[str, str]:
+    """Return ``{language subtag: display name}`` offered in a region's country."""
+    if region == "MME":
+        country = (country or "").upper()
+        return {
+            language: LANGUAGE_NAME_OVERRIDES.get((language, country), name)
+            for language, name in LANGUAGE_NAMES.items()
+            if language in MME_ISO_LOCALES
+        }
+    if region == "MCI":
+        return {language: LANGUAGE_NAMES[language] for language in MCI_LANGUAGES}
+    language = resolve_locale(region).language
+    return {language: LANGUAGE_NAMES[language]}
