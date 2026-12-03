@@ -10,6 +10,7 @@ from urllib.parse import urlencode
 
 import aiohttp
 
+from .const import APP_PACKAGE_ID, APP_VERSION, USER_AGENT_BASE_API
 from .crypto_utils import (
     decrypt_aes128cbc_buffer_to_str,
     encrypt_aes128cbc_buffer_to_base64_str,
@@ -17,6 +18,7 @@ from .crypto_utils import (
 from .exceptions import (
     MazdaAPIEncryptionException,
     MazdaConfigException,
+    MazdaConnectionException,
     MazdaException,
     MazdaRateLimitException,
     MazdaRequestInProgressException,
@@ -124,13 +126,24 @@ LEGACY_REGION_CONFIG = {
         "base_url": "https://wcs9p6wj.mazda.com/prod/",
     },
 }
-# APP_PACKAGE_ID: Android package name, used in app-unique-id header
-APP_PACKAGE_ID = "com.interrait.mymazda"
-USER_AGENT_BASE_API = "MyMazda/10.0.1 (Linux; Android 16)"
 APP_OS = "ANDROID"
-APP_VERSION = "10.0.1"
 
-MAX_RETRIES = 4
+# Per request: HA's shared aiohttp session carries no ClientTimeout, so without
+# this a hung endpoint holds a remote command, attach, or config-flow call for
+# aiohttp's 5-minute default. The coordinator's own with_timeout() is also 30 s.
+REQUEST_TIMEOUT_SECONDS = 30
+_TIMEOUT = aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_SECONDS)
+
+# Retries after the first send. Two covers a 600100 re-attach followed by a
+# 600002 token refresh on the same request; a lasting error then costs at most
+# three sends instead of five.
+MAX_RETRIES = 2
+
+# MSG400101 ("another remote command is still running") gets one re-send after
+# this wait, outside the MAX_RETRIES budget. A responsive car answers in a few
+# seconds, so a command stacked right behind another still runs, only late; an
+# unresponsive one keeps Mazda busy for ~2 minutes, so the re-send fails fast.
+REQUEST_IN_PROGRESS_RETRY_SECONDS = 15
 
 _LOG_REDACT_KEYS = {
     "vin",
@@ -140,19 +153,95 @@ _LOG_REDACT_KEYS = {
     "Longitude",
     "Latitude",
     "visitNo",
+    # Account identifiers: attach session, getUserInfo, getCvUserIds.
+    "sessionId",
+    "contactMailAddress",
+    "custId",
+    "usherId",
+    "firstName",
+    "familyName",
+    # getUserInfo: almost all contact details, so everything inside is masked.
+    "userInfo",
 }
+
+# Account IDs shown only by their tail. getCvUserIds repeats custId and usherId
+# as rucId and rccId; attach returns mazdaId.
+_LOG_TAIL_KEYS = {"rucId", "rccId", "internalUserId", "mazdaId"}
+
+
+def _mask(data):
+    """Mask every value that is not empty, keeping key names.
+
+    Empty values stay visible: a log should still show what Mazda left blank.
+    """
+    if isinstance(data, dict):
+        return {k: _mask(v) for k, v in data.items()}
+    if isinstance(data, list):
+        return [_mask(item) for item in data]
+    if data is None or data == "":
+        return data
+    # A coordinate's sign shows only the hemisphere, and can differ per frame.
+    negative = isinstance(data, (int, float)) and data < 0
+    return "-**REDACTED**" if negative else "**REDACTED**"
 
 
 def _redact(data):
     """Recursively redact sensitive keys from a dict/list before logging."""
     if isinstance(data, dict):
-        return {
-            k: "**REDACTED**" if k in _LOG_REDACT_KEYS else _redact(v)
-            for k, v in data.items()
-        }
+        return {k: _redact_item(k, v) for k, v in data.items()}
     if isinstance(data, list):
         return [_redact(item) for item in data]
     return data
+
+
+def _redact_item(key, value):
+    """Redact one dict value according to its key."""
+    if key in _LOG_REDACT_KEYS:
+        return _mask(value)
+    if key in _LOG_TAIL_KEYS:
+        return tail(value)
+    return _redact(value)
+
+
+def tail(value, keep: int = 4) -> str:
+    """Return the last ``keep`` characters of an identifier for logging.
+
+    Debug logs end up pasted into bug reports, so identifiers (VIN, JWT sub,
+    customer IDs, android_id) are shown only as "…1234": enough to tell two
+    values apart, not enough to identify the account. Empty values become
+    "(MISSING)" so a missing ID still stands out.
+    """
+    text = "" if value is None else str(value)
+    if not text:
+        return "(MISSING)"
+    return "…" + text[-keep:]
+
+
+def mask_email(email: str) -> str:
+    """Mask an email address, leaving enough to tell two accounts apart.
+
+    The local part shows its first 2 characters (none if it has only 1), and from
+    9 characters also its last 2, for plus-addresses. The dots are always the
+    same, so they do not reveal its length. The domain shows only its first 2
+    characters and its ending: a personal domain can identify its owner. Returns
+    "" for anything that is not an email address.
+    """
+    local, _, domain = email.strip().rpartition("@")
+    name, _, ending = domain.rpartition(".")
+    if not local or not name:
+        return ""
+    head = local[:2] if len(local) > 1 else ""
+    end = local[-2:] if len(local) >= 9 else ""
+    return f"{head}•••{end}@{name[:2]}•••.{ending}"
+
+
+def _connection_error(ex: BaseException) -> MazdaConnectionException:
+    """Translate an aiohttp/timeout failure into the integration's error type."""
+    if isinstance(ex, TimeoutError):
+        return MazdaConnectionException(
+            f"Mazda API request timed out after {REQUEST_TIMEOUT_SECONDS} s"
+        )
+    return MazdaConnectionException(f"Cannot reach Mazda API: {ex}")
 
 
 class Connection:
@@ -328,6 +417,7 @@ class Connection:
         needs_keys=True,
         needs_auth=False,
         num_retries=0,
+        in_progress_resent=False,
     ):
         if num_retries > MAX_RETRIES:
             raise MazdaException("Request exceeded max number of retries")
@@ -363,13 +453,13 @@ class Connection:
                 needs_keys,
                 needs_auth,
                 num_retries + 1,
+                in_progress_resent=in_progress_resent,
             )
         except MazdaTokenExpiredException:
             self.logger.info(
                 "Server reports access token was expired (600002). "
-                "Resetting cached token — will re-fetch on retry."
+                "Fetching a fresh token and retrying."
             )
-            self.access_token = None
             return await self.__api_request_retry(
                 method,
                 uri,
@@ -378,11 +468,35 @@ class Connection:
                 needs_keys,
                 needs_auth,
                 num_retries + 1,
+                in_progress_resent=in_progress_resent,
+            )
+        except MazdaRequestInProgressException:
+            # Only remote commands get this. The rejected send never reached
+            # the car, so the re-send is its first delivery, not a repeat.
+            if in_progress_resent:
+                raise
+            self.logger.info(
+                "Another remote command is still running on the vehicle; "
+                "re-sending once in %d s.",
+                REQUEST_IN_PROGRESS_RETRY_SECONDS,
+            )
+            await asyncio.sleep(REQUEST_IN_PROGRESS_RETRY_SECONDS)
+            return await self.__api_request_retry(
+                method,
+                uri,
+                query_dict,
+                body_dict,
+                needs_keys,
+                needs_auth,
+                num_retries,
+                in_progress_resent=True,
             )
         except MazdaSessionExpiredException as ex:
             # Legacy (Kintaro) connections never attach, so re-attaching and
-            # retrying cannot help - surface the conflict instead.
-            if self.session_refresh_provider is None:
+            # retrying cannot help - surface the conflict instead. Nor can it
+            # when attach itself is rejected: the refresh provider *is* attach,
+            # so recovering here would recurse without bound.
+            if self.session_refresh_provider is None or "/attach/" in uri:
                 raise
             self.logger.warning(
                 "Server reports session conflict (600100). Clearing session ID and re-attaching. Details: %s",
@@ -401,20 +515,7 @@ class Connection:
                 needs_keys,
                 needs_auth,
                 num_retries + 1,
-            )
-        except MazdaRequestInProgressException:
-            self.logger.info(
-                "Request failed because another request was already in progress. Waiting 30 seconds and trying again."
-            )
-            await asyncio.sleep(30)
-            return await self.__api_request_retry(
-                method,
-                uri,
-                query_dict,
-                body_dict,
-                needs_keys,
-                needs_auth,
-                num_retries + 1,
+                in_progress_resent=in_progress_resent,
             )
 
     async def __send_api_request(
@@ -490,20 +591,31 @@ class Connection:
                 original_body_str, timestamp
             )
 
-        response = await self._session.request(
-            method,
-            self.base_url + uri,
-            headers=headers,
-            data=encrypted_body_str,
-            ssl=ssl_context,
-        )
+        try:
+            response = await self._session.request(
+                method,
+                self.base_url + uri,
+                headers=headers,
+                data=encrypted_body_str,
+                ssl=ssl_context,
+                timeout=_TIMEOUT,
+            )
+        except (TimeoutError, aiohttp.ClientError) as ex:
+            raise _connection_error(ex) from ex
 
         if response.status == 429:
+            # Raising before the body is read would keep the pooled connection
+            # checked out for as long as the exception lives (the coordinator
+            # keeps it until the next refresh). Release it now.
+            response.release()
             raise MazdaRateLimitException(
                 "Rate limited by Mazda API (429) — will retry on next cycle"
             )
 
-        response_json = await response.json()
+        try:
+            response_json = await response.json()
+        except (TimeoutError, aiohttp.ClientError) as ex:
+            raise _connection_error(ex) from ex
         # saving body logger for future debug purposes, but typically just noise
         # self.logger.debug("Response status: %s, body: %s", response.status, response_json)
         self.logger.debug("Response status: %s", response.status)
@@ -534,8 +646,15 @@ class Connection:
             response_json.get("errorCode") == 920000
             and response_json.get("extraCode") == "MSG400101"
         ):
+            # Only remote commands get this: Mazda is still waiting (up to
+            # about 2 minutes) for the vehicle to answer another command, and
+            # this one was rejected without reaching the car. Re-sent once
+            # (see REQUEST_IN_PROGRESS_RETRY_SECONDS); this message is shown
+            # if that re-send is rejected too.
             raise MazdaRequestInProgressException(
-                "Request already in progress, please wait and try again"
+                "Another remote command is still running on the vehicle. Mazda "
+                "waits up to about 2 minutes for the vehicle to respond; try "
+                "again after that."
             )
         elif (
             response_json.get("errorCode") == 920000
@@ -563,9 +682,10 @@ class Connection:
             await self.__retrieve_keys()
 
     async def __ensure_token_is_valid(self):
-        if self.access_token is None:
-            self.logger.info("No access token present. Fetching from provider.")
-            self.access_token = await self.access_token_provider()
+        # Ask the provider on every request: HA's OAuth2Session checks expiry
+        # locally and refreshes only when needed, so a cached token would go
+        # stale at each expiry and cost a 600002 round trip plus a retry.
+        self.access_token = await self.access_token_provider()
 
     async def __retrieve_keys(self):
         self.logger.info("Retrieving encryption keys from %s", self.base_url)
@@ -578,7 +698,7 @@ class Connection:
         self.sign_key = response["signKey"]
 
     async def __api_request_to_url(self, method, full_url, body_dict={}):
-        """Send a request to an explicit URL (used for checkVersion on old API)."""
+        """Send a request to an explicit URL (used for checkVersion)."""
         timestamp = self.__get_timestamp_str_ms()
         headers = {
             "device-id": self.base_api_device_id,
@@ -603,22 +723,36 @@ class Connection:
             self.app_code,
             headers["sign"],
         )
-        response = await self._session.request(
-            method, full_url, headers=headers, data="", ssl=ssl_context
-        )
-        response_json = await response.json()
-        self.logger.debug("checkVersion response: %s", response_json)
-        if response_json.get("state") == "S":
+        try:
+            response = await self._session.request(
+                method,
+                full_url,
+                headers=headers,
+                data="",
+                ssl=ssl_context,
+                timeout=_TIMEOUT,
+            )
+            response_json = await response.json()
+        except (TimeoutError, aiohttp.ClientError) as ex:
+            raise _connection_error(ex) from ex
+        # The payload decrypts to the API keys and is noise in a log: report
+        # only the outcome fields.
+        state = response_json.get("state")
+        error_code = response_json.get("errorCode")
+        self.logger.debug("checkVersion state=%s errorCode=%s", state, error_code)
+        if state == "S":
             return self.__decrypt_payload_using_app_code(
                 response_json["payload"], self.app_code
             )
-        elif response_json.get("errorCode") == 600001:
+        error = response_json.get("error")
+        if error_code == 600001:
             raise MazdaException(
-                "checkVersion rejected (wrong SHA256_CERT_SIG). response: "
-                + str(response_json)
+                "checkVersion rejected (wrong SHA256_CERT_SIG), "
+                f"errorCode 600001: {error}"
             )
-        else:
-            raise MazdaException("checkVersion failed: " + str(response_json))
+        raise MazdaException(
+            f"checkVersion failed: state={state} errorCode={error_code} error={error}"
+        )
 
     async def close(self):  # noqa: D102
         await self._session.close()

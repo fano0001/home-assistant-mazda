@@ -38,13 +38,21 @@ class MazdaRateLimitException(MazdaException):
     """Raised when the Mazda API responds with HTTP 429 (rate limited)."""
 
 
-class MazdaRequestInProgressException(Exception):
-    """Raised when a request fails because another request is already in progress."""
+class MazdaConnectionException(MazdaException):
+    """Raised when a request to the Mazda API times out or cannot connect.
 
-    def __init__(self, status):
-        """Initialize exception."""
-        super().__init__(status)
-        self.status = status
+    Wraps aiohttp's ClientError family and TimeoutError so callers that handle
+    MazdaException (entity platforms, coordinator) see one transient error type.
+    """
+
+
+class MazdaRequestInProgressException(MazdaException):
+    """Raised when a remote command is rejected because another is still running.
+
+    Mazda answers MSG400101 while it waits for the vehicle to respond to an
+    earlier command. A MazdaException so entity platforms surface it as a
+    HomeAssistantError.
+    """
 
 
 class MazdaSessionExpiredException(Exception):

@@ -3,6 +3,7 @@ import datetime
 import json
 import logging
 
+from .connection import tail
 from .controller import Controller
 from .exceptions import MazdaConfigException
 
@@ -17,6 +18,50 @@ def _parse_occurrence_date(value):
         )
     except (TypeError, ValueError):
         return None
+
+
+def _frame_position(frame, *, signed):
+    """Return (latitude, longitude, acquired_at) from a status frame's PositionInfo.
+
+    For the same western position, remoteInfos sent a positive longitude and
+    alertInfos a negative one, both with LongitudeFlag 0. So remoteInfos needs its
+    flags applied (LatitudeFlag 1 = south, LongitudeFlag 0 = west), while
+    alertInfos (``signed``) is used as sent.
+
+    None when the frame has no coordinates. ``acquired_at`` is the parsed
+    AcquisitionDatetime (UTC), or None if absent or malformed.
+    """
+    info = frame.get("PositionInfo") or {}
+    latitude = info.get("Latitude")
+    longitude = info.get("Longitude")
+    if latitude is None or longitude is None:
+        return None
+    if not signed:
+        latitude = latitude * (-1 if info.get("LatitudeFlag") == 1 else 1)
+        longitude = longitude * (1 if info.get("LongitudeFlag") == 1 else -1)
+    return latitude, longitude, _parse_occurrence_date(info.get("AcquisitionDatetime"))
+
+
+# Sort key for an undated position: older than any real AcquisitionDatetime.
+_EPOCH = datetime.datetime.min.replace(tzinfo=datetime.UTC)
+
+
+def _newest_position(remote_info, alert_info):
+    """Pick the position with the newer AcquisitionDatetime from the two frames.
+
+    remoteInfos and alertInfos each carry a PositionInfo and are uploaded at
+    different times, so either can hold the more recent fix. A dated position
+    beats an undated one; on a tie remoteInfos wins (the historical source).
+    """
+    positions = (
+        _frame_position(remote_info, signed=False),
+        _frame_position(alert_info, signed=True),
+    )
+    candidates = [p for p in positions if p]
+    if not candidates:
+        return None, None, None
+    # max() keeps the first of equal keys, so remoteInfos wins ties.
+    return max(candidates, key=lambda p: (p[2] is not None, p[2] or _EPOCH))
 
 
 # Fields with no confirmed usage: every observation to date returns 0, 0.0, or the
@@ -58,7 +103,7 @@ def _warn_undocumented_fields(vehicle_id, alert_info, remote_info):
             "Vehicle %s: undocumented field %s. %s reported %r (expected 0) at %s. "
             "This value has no known usage - please open an issue to report it, "
             "along with relevant vehicle information, at %s",
-            vehicle_id,
+            tail(vehicle_id),
             group_path,
             key,
             value,
@@ -79,6 +124,29 @@ def _build_tpms_timestamp(tpms: dict):
         )
     except (KeyError, TypeError, ValueError):
         return None
+
+
+def _maintenance_date(info):
+    """Build the service due date, or None if it is unset or invalid.
+
+    Same limits as the app (SDMVehicleRegularMntInfo.isMntSetDateInvalid).
+    """
+    try:
+        due = datetime.date(info["MntSetYear"], info["MntSetMonth"], info["MntSetDate"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return due if 2018 <= due.year <= 2272 else None
+
+
+def _cabin_temperature(value):
+    """Return the cabin temperature in °C, or None if the car has no reading.
+
+    Same range as the app (SDMRemoteHvacInfo.getInCarTeDC): below -40 or above
+    62.3 is not a temperature.
+    """
+    if value is None or not -40 <= value <= 62.3:
+        return None
+    return value
 
 
 class Client:  # noqa: D101
@@ -245,20 +313,9 @@ class Client:  # noqa: D101
 
         _warn_undocumented_fields(vehicle_id, alert_info, remote_info)
 
-        latitude = remote_info.get("PositionInfo", {}).get("Latitude")
-        if latitude is not None:
-            latitude = latitude * (
-                -1
-                if remote_info.get("PositionInfo", {}).get("LatitudeFlag") == 1
-                else 1
-            )
-        longitude = remote_info.get("PositionInfo", {}).get("Longitude")
-        if longitude is not None:
-            longitude = longitude * (
-                1
-                if remote_info.get("PositionInfo", {}).get("LongitudeFlag") == 1
-                else -1
-            )
+        latitude, longitude, position_timestamp = _newest_position(
+            remote_info, alert_info
+        )
 
         vehicle_status = {
             "lastUpdatedTimestamp": max(
@@ -274,9 +331,7 @@ class Client:  # noqa: D101
             ),
             "latitude": latitude,
             "longitude": longitude,
-            "positionTimestamp": remote_info.get("PositionInfo", {}).get(
-                "AcquisitionDatetime"
-            ),
+            "positionTimestamp": position_timestamp,
             "fuelRemainingPercent": remote_info.get("ResidualFuel", {}).get(
                 "FuelSegementDActl"
             ),
@@ -377,17 +432,8 @@ class Client:  # noqa: D101
                 "nextScrMaintenanceDistance": remote_info.get("MntSCRInformation", {}).get("RemainingMileage"),
             },
             "maintenanceInfo": {
-                "nextMaintenanceDate": (
-                    datetime.date(
-                        remote_info["RegularMntInformation"]["MntSetYear"],
-                        remote_info["RegularMntInformation"]["MntSetMonth"],
-                        remote_info["RegularMntInformation"]["MntSetDate"],
-                    )
-                    if all(
-                        remote_info.get("RegularMntInformation", {}).get(k) is not None
-                        for k in ("MntSetYear", "MntSetMonth", "MntSetDate")
-                    )
-                    else None
+                "nextMaintenanceDate": _maintenance_date(
+                    remote_info.get("RegularMntInformation", {})
                 ),
                 "nextMaintenanceDistanceKm": remote_info.get("RegularMntInformation", {}).get("RemRegDistKm"),
             },
@@ -421,7 +467,7 @@ class Client:  # noqa: D101
             _LOGGER.debug(
                 "Vehicle %s: alert info has no usable OccurrenceDate; "
                 "leaving cached lock state untouched",
-                vehicle_id,
+                tail(vehicle_id),
             )
 
         return vehicle_status
@@ -431,7 +477,7 @@ class Client:  # noqa: D101
             vehicle_id
         )
 
-        result_data = ev_vehicle_status_response.get("resultData")[0]
+        result_data = (ev_vehicle_status_response.get("resultData") or [{}])[0]
         vehicle_info = result_data.get("PlusBInformation", {}).get("VehicleInfo", {})
         charge_info = vehicle_info.get("ChargeInfo", {})
         hvac_info = vehicle_info.get("RemoteHvacInfo", {})
@@ -442,8 +488,13 @@ class Client:  # noqa: D101
                 "batteryLevelPercentage": charge_info.get("SmaphSOC"),
                 "drivingRangeKm": charge_info.get("SmaphRemDrvDistKm"),
                 "drivingRangeBevKm": charge_info.get("BatRemDrvDistKm"),
-                "pluggedIn": charge_info.get("ChargerConnectorFitting") == 1,
-                "charging": charge_info.get("ChargeStatusSub") == 6,
+                # Unknown, not off, when the car has sent no charge report
+                "pluggedIn": charge_info.get("ChargerConnectorFitting") == 1
+                if charge_info
+                else None,
+                "charging": charge_info.get("ChargeStatusSub") == 6
+                if charge_info
+                else None,
                 "basicChargeTimeMinutes": charge_info.get("MaxChargeMinuteAC"),
                 "quickChargeTimeMinutes": charge_info.get("MaxChargeMinuteQBC"),
                 "batteryHeaterAuto": charge_info.get("CstmzStatBatHeatAutoSW") == 1,
@@ -453,7 +504,9 @@ class Client:  # noqa: D101
                 "hvacOn": hvac_info.get("HVAC") == 1,
                 "frontDefroster": hvac_info.get("FrontDefroster") == 1,
                 "rearDefroster": hvac_info.get("RearDefogger") == 1,
-                "interiorTemperatureCelsius": hvac_info.get("InCarTeDC"),
+                "interiorTemperatureCelsius": _cabin_temperature(
+                    hvac_info.get("InCarTeDC")
+                ),
             },
         }
 
@@ -469,7 +522,7 @@ class Client:  # noqa: D101
             _LOGGER.debug(
                 "Vehicle %s: EV status has no usable OccurrenceDate; "
                 "leaving cached hvac mode untouched",
-                vehicle_id,
+                tail(vehicle_id),
             )
 
         return ev_vehicle_status
@@ -506,15 +559,18 @@ class Client:  # noqa: D101
         )  # default: 10 flashes
         await self.controller.flash_lights(vehicle_id, car_finder_parameter)
 
+    # Assumed values (lock, HVAC) are saved only once Mazda accepts the command:
+    # a rejected command (e.g. MSG400101) never reaches the car, so nothing
+    # would ever arrive to correct it.
     async def unlock_doors(self, vehicle_id):  # noqa: D102
-        self.__save_assumed_value(vehicle_id, "lock_state", False)
-
         await self.controller.door_unlock(vehicle_id)
 
-    async def lock_doors(self, vehicle_id):  # noqa: D102
-        self.__save_assumed_value(vehicle_id, "lock_state", True)
+        self.__save_assumed_value(vehicle_id, "lock_state", False)
 
+    async def lock_doors(self, vehicle_id):  # noqa: D102
         await self.controller.door_lock(vehicle_id)
+
+        self.__save_assumed_value(vehicle_id, "lock_state", True)
 
     async def start_engine(self, vehicle_id):  # noqa: D102
         await self.controller.engine_start(vehicle_id)
@@ -558,6 +614,10 @@ class Client:  # noqa: D101
     async def set_hvac_setting(  # noqa: D102
         self, vehicle_id, temperature, temperature_unit, front_defroster, rear_defroster
     ):
+        await self.controller.set_hvac_setting(
+            vehicle_id, temperature, temperature_unit, front_defroster, rear_defroster
+        )
+
         self.__save_assumed_value(
             vehicle_id,
             "hvac_setting",
@@ -569,19 +629,15 @@ class Client:  # noqa: D101
             },
         )
 
-        await self.controller.set_hvac_setting(
-            vehicle_id, temperature, temperature_unit, front_defroster, rear_defroster
-        )
-
     async def turn_on_hvac(self, vehicle_id):  # noqa: D102
-        self.__save_assumed_value(vehicle_id, "hvac_mode", True)
-
         await self.controller.hvac_on(vehicle_id)
 
-    async def turn_off_hvac(self, vehicle_id):  # noqa: D102
-        self.__save_assumed_value(vehicle_id, "hvac_mode", False)
+        self.__save_assumed_value(vehicle_id, "hvac_mode", True)
 
+    async def turn_off_hvac(self, vehicle_id):  # noqa: D102
         await self.controller.hvac_off(vehicle_id)
+
+        self.__save_assumed_value(vehicle_id, "hvac_mode", False)
 
     async def refresh_vehicle_status(self, vehicle_id):  # noqa: D102
         await self.controller.refresh_vehicle_status(vehicle_id)
@@ -705,6 +761,16 @@ class Client:  # noqa: D101
 
         cached_state["api_" + key] = value
         cached_state["api_" + key + "_timestamp"] = timestamp_value
+
+    def clear_assumed_values(self, vehicle_id):
+        """Drop every assumed value for a vehicle so its API values show again.
+
+        Called when Mazda reports a remote command failed. The car did not act
+        on it, so the value assumed when the command was accepted is wrong.
+        """
+        cached_state = self.__get_cached_state(vehicle_id)
+        for key in [k for k in cached_state if k.startswith("assumed_")]:
+            del cached_state[key]
 
     def __get_cached_state(self, vehicle_id):
         if vehicle_id not in self._cached_state:

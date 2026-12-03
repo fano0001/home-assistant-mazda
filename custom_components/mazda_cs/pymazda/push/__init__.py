@@ -32,12 +32,16 @@ from aiohttp import ClientSession
 from ._conductor import (
     CONDUCTOR_CONFIG,
     CONDUCTOR_DEVICE_OS,
+    conductor_accepted,
     default_timezone,
     send_app_init,
     send_update_user,
+    summarize_error_body,
 )
+from ..connection import tail
+from ..const import APP_VERSION
 from ._mcs import McsClient, MessageCallback
-from ._register import FCM_APP_VERSION_NAME, checkin_and_register, fis_delete_installation, gcm_unregister
+from ._register import checkin_and_register
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -70,21 +74,13 @@ class MazdaPushClient:
         self._mcs: McsClient | None = None
         self._local_session: ClientSession | None = None
 
-    @property
-    def credentials(self) -> dict[str, Any] | None:
-        """Current credentials dict — persist this across restarts."""
-        return self._credentials
-
-    def is_started(self) -> bool:
-        return self._mcs is not None and self._mcs.is_started()
-
     async def checkin_or_register(self) -> str | None:
         """Check in (or register fresh) with GCM.
 
         On first call: performs full GCM check-in + Android app registration
         and fires ``credentials_updated_callback`` with the new credentials.
-        On subsequent calls with existing credentials: performs a lightweight
-        re-check-in that reuses the existing registration token.
+        On subsequent calls with existing credentials: re-checks in and re-registers
+        with a refreshed FIS auth token, reusing the existing token if that fails.
 
         Returns the FCM token to pass to ``mazda_client.attach(fcm_token=...)``,
         or None if registration failed.
@@ -112,9 +108,9 @@ class MazdaPushClient:
         message arrives.  Its argument is a ``dict[str, str]`` matching the
         FCM data payload (e.g. ``{"a": "001", "v": "<vin>", "title": "..."}``).
 
-        ``on_connection_state`` is called with ``True`` after a successful MCS
-        login and with ``False`` when the connection is lost (or torn down at
-        stop).  Tracking whether push notifications are being delivered.
+        ``on_connection_state`` is called with ``True`` once the MCS server
+        accepts the login and with ``False`` when the connection is lost (or
+        torn down at stop).  Tracking whether push notifications are being delivered.
 
         Must call ``checkin_or_register()`` first.
         """
@@ -141,29 +137,29 @@ class MazdaPushClient:
         partner1_id: str | None = None,
         partner2_id: str | None = None,
         conductor_device_id: str | None = None,
-    ) -> tuple[int, str] | None:
+    ) -> None:
         """Register the FCM push token with the StationDM Conductor backend.
 
         Must be called after ``checkin_or_register()`` so that a token is available.
         ``push_token`` defaults to the token returned by ``checkin_or_register()``.
         ``region`` selects the per-region Conductor server URL and app key.
 
-        Returns ``(http_status, response_text)`` on completion, or ``None`` if
-        the region is unknown or no push token is available.
+        Logs the outcome. A failure does not stop push setup: an earlier
+        registration may still be delivering.
         """
         cfg = CONDUCTOR_CONFIG.get(region)
         if cfg is None:
             _LOGGER.warning("Conductor: unknown region %r — skipping updateuser", region)
-            return None
+            return
 
         token = push_token or (self._credentials or {}).get("token")
         if not token:
             _LOGGER.warning("Conductor: no push token available — skipping updateuser")
-            return None
+            return
 
         if not conductor_device_id:
             _LOGGER.warning("Conductor: no device_id provided — skipping updateuser")
-            return None
+            return
         device_id = conductor_device_id
 
         session = self._get_session()
@@ -176,15 +172,15 @@ class MazdaPushClient:
                 app_key=app_key,
                 device_id=device_id,
             )
-            _LOGGER.debug(
-                "Conductor init: region=%s status=%d response=%s",
-                region, init_status, init_text,
-            )
-            if init_status != 200:
+            # The init body carries the encrypted session keys: log the status only.
+            _LOGGER.debug("Conductor init: region=%s status=%d", region, init_status)
+            if not conductor_accepted(init_status, init_text):
                 _LOGGER.warning(
-                    "Conductor init failed (HTTP %d) — skipping updateuser", init_status
+                    "Conductor init rejected (HTTP %d) — skipping updateuser: %s",
+                    init_status,
+                    summarize_error_body(init_text),
                 )
-                return init_status, init_text
+                return
 
             status, text = await send_update_user(
                 session,
@@ -197,7 +193,7 @@ class MazdaPushClient:
                 timezone=default_timezone(),
                 language=language,
                 locale=locale,
-                app_version=FCM_APP_VERSION_NAME,
+                app_version=APP_VERSION,
                 device_type=CONDUCTOR_DEVICE_OS,
                 device_os=CONDUCTOR_DEVICE_OS,
                 user_id=user_id,
@@ -205,44 +201,26 @@ class MazdaPushClient:
                 partner1_id=partner1_id,
                 partner2_id=partner2_id,
             )
-            _LOGGER.debug("Conductor deviceId used: %s", device_id)
-            _LOGGER.debug(
-                "Conductor updateuser: region=%s status=%d response=%s",
-                region, status, text,
-            )
-            return status, text
+            if conductor_accepted(status, text):
+                _LOGGER.debug(
+                    "Conductor updateuser succeeded: region=%s deviceId=%s",
+                    region,
+                    tail(device_id),
+                )
+            else:
+                _LOGGER.warning(
+                    "Conductor updateuser rejected (HTTP %d): %s",
+                    status,
+                    summarize_error_body(text),
+                )
         except Exception as ex:  # noqa: BLE001
             _LOGGER.warning("Conductor register failed: %s", ex)
-            return None
 
-    async def stop(self, unregister: bool = False) -> None:
+    async def stop(self) -> None:
         """Stop the MCS listener and release resources.
 
-        ``unregister=True``: invalidate the FCM token at Firebase before stopping.
-        FIS-path credentials use ``fis_delete_installation``; legacy credentials
-        fall back to GCM ``register3`` unregister.  Equivalent to
-        ``FirebaseMessaging.deleteToken()`` — use on integration removal so
-        Mazda's push backend receives INVALID_REGISTRATION on its next delivery
-        attempt and cleans up the stale Conductor entry.
+        Firebase cleanup on entry removal is done by ``async_remove_entry``.
         """
-        if unregister and self._credentials:
-            session = self._get_session()
-            fid = self._credentials.get("fid")
-            refresh_token = self._credentials.get("refresh_token")
-            if fid and refresh_token:
-                # FIS-path token: delete the installation directly — more reliable
-                # than c2dm/register3 delete which requires FIS auth fields to
-                # locate the token and returns token=<sender_id> without them.
-                await fis_delete_installation(session, fid=fid, refresh_token=refresh_token)
-            else:
-                # Legacy GCM token (no FID): fall back to register3 unregister.
-                await gcm_unregister(
-                    session,
-                    android_id=self._credentials.get("android_id", ""),
-                    security_token=self._credentials.get("security_token", ""),
-                    fcm_token=self._credentials.get("token"),
-                )
-
         if self._mcs:
             await self._mcs.stop()
             self._mcs = None

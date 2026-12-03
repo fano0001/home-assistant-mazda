@@ -49,12 +49,20 @@ from .fcm_listener import MazdaFcmListener
 from .pymazda.push._conductor import conductor_device_id_from_user_sub
 from .oauth import MazdaOAuth2Implementation
 from .pymazda.client import Client as MazdaAPI
+from .pymazda.connection import mask_email, tail
 from .pymazda.exceptions import (
+    MazdaConnectionException,
     MazdaRateLimitException,
     MazdaTermsNotAcceptedException,
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+# Entry titles this integration set itself: "Mazda (email)" since v2, the bare
+# email in v1. A masked address contains "•" and does not match.
+_EMAIL_TITLE = re.compile(
+    r"Mazda \((?P<v2>[^\s()@•]+@[^\s()@•]+)\)|(?P<v1>[^\s()@•]+@[^\s()@•]+)"
+)
 
 
 @dataclass
@@ -68,6 +76,9 @@ class MazdaEntryData:
     fcm_listener: MazdaFcmListener | None
     region: str
     vehicles: list[dict] = field(default_factory=list)
+    # False when any vehicle lacks the healthReports service: the health
+    # coordinator then never polls, so no health entities are created.
+    health_report_available: bool = True
 
 
 type MazdaConfigEntry = ConfigEntry[MazdaEntryData]
@@ -142,6 +153,51 @@ def bg_image_options(images: list[dict] | None) -> dict[str, str]:
 _NOTIFY_EXCLUDE = {"resultCode", "visitNo", "settingSaveFlag"}
 
 
+async def _check_service_permissions(
+    client: MazdaAPI, vehicles: list
+) -> tuple[bool, bool]:
+    """Return (status_alert_available, health_report_available) across all vehicles.
+
+    Logs a warning per missing permission. WARNING lines end up in pasted bug
+    reports, so they show only the VIN's tail; the full service list is debug.
+    """
+    status_alert_available = True
+    health_report_available = True
+    for vehicle in vehicles:
+        vin_tail = tail(vehicle["vin"])
+        try:
+            available = await client.get_available_service(vehicle["id"])
+        except Exception as ex:  # noqa: BLE001
+            _LOGGER.warning(
+                "getAvailableService for vehicle %s failed: %s", vin_tail, ex
+            )
+            continue
+        _LOGGER.debug("Available services for vehicle %s: %s", vin_tail, available)
+        if available.get("vehicleStatusAlert") != 1:
+            status_alert_available = False
+            _LOGGER.warning(
+                "Mazda account lacks vehicle status-alert permission "
+                "for vehicle %s — push notifications and remote commands may "
+                "not work as expected.",
+                vin_tail,
+            )
+        if available.get("healthReports") != 1:
+            health_report_available = False
+            _LOGGER.warning(
+                "Mazda account lacks Health Report permission "
+                "for vehicle %s — health report entities will not be created.",
+                vin_tail,
+            )
+        if available.get("remoteControl") != 1:
+            _LOGGER.warning(
+                "Mazda account lacks remote control permission "
+                "for vehicle %s — remote commands may not work "
+                "as expected.",
+                vin_tail,
+            )
+    return status_alert_available, health_report_available
+
+
 async def _enable_all_notify_settings(client: MazdaAPI, vehicles: list) -> None:
     """Ensure all notification toggles are enabled for each vehicle.
 
@@ -158,15 +214,15 @@ async def _enable_all_notify_settings(client: MazdaAPI, vehicles: list) -> None:
             if all(v == 1 for v in settings.values()):
                 _LOGGER.debug(
                     "Notification settings already fully enabled for %s — skipping update",
-                    vehicle["vin"],
+                    tail(vehicle["vin"]),
                 )
                 continue
             await client.set_notify_setting(vehicle["id"], {k: 1 for k in settings} | {"settingsaveflag": 0})
-            _LOGGER.debug("Notification settings enabled for %s", vehicle["vin"])
+            _LOGGER.debug("Notification settings enabled for %s", tail(vehicle["vin"]))
         except Exception:  # noqa: BLE001
             _LOGGER.debug(
                 "Could not configure notification settings for %s",
-                vehicle.get("vin", ""),
+                tail(vehicle.get("vin")),
             )
 
 
@@ -290,7 +346,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: MazdaConfigEntry) -> boo
         user_sub = token_data.get("sub", "")
         _LOGGER.debug(
             "Access token claims: sub=%s, scp=%s, tfp=%s, exp=%s, azp=%s",
-            token_data.get("sub"),
+            tail(token_data.get("sub")),
             token_data.get("scp"),
             token_data.get("tfp"),
             token_data.get("exp"),
@@ -302,7 +358,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: MazdaConfigEntry) -> boo
     if not user_sub:
         _LOGGER.error("No 'sub' claim in access token — cannot identify user")
 
-    _LOGGER.debug("Using sub=%s as device identity for region=%s", user_sub, region)
+    _LOGGER.debug(
+        "Using sub=%s as device identity for region=%s", tail(user_sub), region
+    )
 
     auth = MazdaAuth(session)
     websession = aiohttp_client.async_get_clientsession(hass)
@@ -354,9 +412,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: MazdaConfigEntry) -> boo
         except MazdaRateLimitException as ex:
             _LOGGER.warning("Mazda API rate limited (429); will retry next cycle")
             raise UpdateFailed(str(ex)) from ex
-        except aiohttp.ClientConnectionError as ex:
-            _LOGGER.warning("Mazda API client connection error (will retry): %s", ex)
-            raise UpdateFailed(f"Cannot connect to Mazda API: {ex}") from ex
+        except MazdaConnectionException as ex:
+            # connection.py translates aiohttp errors and per-request timeouts.
+            _LOGGER.warning("Mazda API unreachable (will retry): %s", ex)
+            raise UpdateFailed(str(ex)) from ex
         except ConfigEntryAuthFailed:
             raise  # Let HA's coordinator trigger reauthentication
         except Exception as ex:
@@ -485,6 +544,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: MazdaConfigEntry) -> boo
     effective_customer_id = conductor_customer_id if region == "MNAO" else ""
     effective_internal_id = conductor_internal_id if region != "MNAO" else ""
 
+    # New entries store this as on; one without it predates push and stays off.
     enable_push = entry.options.get(CONF_ENABLE_PUSH, False)
     fcm_listener = MazdaFcmListener(
         hass,
@@ -496,6 +556,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: MazdaConfigEntry) -> boo
         conductor_internal_id=effective_internal_id,
         conductor_device_id=conductor_device_id,
     )
+    # A failed setup (SETUP_RETRY) skips async_unload_entry but still runs the
+    # on_unload callbacks, so stop the listener here or every retry leaks a live
+    # MCS connection on the same android_id.
+    entry.async_on_unload(fcm_listener.async_stop)
 
     # Set runtime_data before starting FCM so any push arriving during setup
     # (e.g. action_code "010") can safely access entry.runtime_data.health_coordinator.
@@ -539,42 +603,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: MazdaConfigEntry) -> boo
     # Verify the account has vehicle status-alert permission for each vehicle.
     # Missing permission keeps the coordinator at the degraded 3-min poll interval;
     # otherwise the FCM listener is allowed to promote it to 6 min once MCS is connected.
-    status_alert_available = True
-    health_report_available = True
-    for vehicle in coordinator.data or []:
-        try:
-            available = await mazda_client.get_available_service(vehicle["id"])
-        except Exception as ex:  # noqa: BLE001
-            _LOGGER.warning(
-                "getAvailableService(%s) failed: %s", vehicle["id"], ex
-            )
-            continue
-        if available.get("vehicleStatusAlert") != 1:
-            status_alert_available = False
-            _LOGGER.warning(
-                "Mazda account lacks vehicle status-alert permission "
-                "for vehicle %s — push notifications and remote commands may "
-                "not work as expected. Available services: %s",
-                vehicle["vin"],
-                available,
-            )
-        if available.get("healthReports") != 1:
-            health_report_available = False
-            _LOGGER.warning(
-                "Mazda account lacks Health Report permission "
-                "for vehicle %s — some entities may not work as expected. "
-                "Available services: %s",
-                vehicle["vin"],
-                available,
-            )
-        if available.get("remoteControl") != 1:
-            _LOGGER.warning(
-                "Mazda account lacks remote control permission "
-                "for vehicle %s — remote commands may not work "
-                "as expected. Available services: %s",
-                vehicle["vin"],
-                available,
-            )
+    status_alert_available, health_report_available = await _check_service_permissions(
+        mazda_client, coordinator.data or []
+    )
 
     if status_alert_available and coordinator.push_enabled:
         fcm_listener.enable_push_based_interval()
@@ -588,6 +619,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: MazdaConfigEntry) -> boo
             "mazda_cs_notify_settings_init",
         )
 
+    entry.runtime_data.health_report_available = health_report_available
     if health_report_available:
         health_coordinator.update_interval = timedelta(hours=24)
         entry.async_create_background_task(
@@ -616,22 +648,12 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.config_entries.async_update_entry(
             entry, data=new_data, minor_version=1, version=2
         )
-    elif entry.version == 2 and entry.minor_version == 1:
-        # minor_version 2: introduce CONF_ENABLE_PUSH option.
-        # Opt existing entries out so they can consciously enable push via Reconfigure.
-        hass.config_entries.async_update_entry(
-            entry,
-            options={**entry.options, CONF_ENABLE_PUSH: False},
-            minor_version=2,
-        )
-        _LOGGER.warning(
-            "Migration Successful: Push notification event support disabled by default. "
-            "Reconfigure the integration to enable. See the ReadMe for more information."
-        )
 
-    # Deliberately fresh `if`s so an entry coming from minor_version 1 above
-    # continues on to the current minor version in a single pass.
-    if entry.version == 2 and entry.minor_version == 2:
+    # Deliberately fresh `if`s so an older entry, including one coming from v1
+    # above, continues on to the current minor version in a single pass. There is
+    # no step for minor_version 2: it only stored the push option as off, which is
+    # already how a missing option is read.
+    if entry.version == 2 and entry.minor_version < 3:
         # minor_version 3: window sensors removed. Their raw fields (Pw.PwPos*,
         # Door.SrSlideSignal, Door.SrTiltSignal) have never been observed as
         # anything but 0; non-zero values are now logged as warnings instead.
@@ -645,7 +667,7 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             minor_version=3,
         )
 
-    if entry.version == 2 and entry.minor_version == 3:
+    if entry.version == 2 and entry.minor_version < 4:
         # minor_version 4: the per-vehicle "Development sensors" switch was replaced
         # by the options flow. The enable_dev_sensors option itself is kept; only the
         # orphaned switch entities are removed from the registry.
@@ -656,6 +678,16 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             ):
                 ent_reg.async_remove(reg_entry.entity_id)
         hass.config_entries.async_update_entry(entry, minor_version=4)
+
+    if entry.version == 2 and entry.minor_version < 5:
+        # minor_version 5: mask the account email in the entry title, which HA
+        # core repeats in its log messages. Titles the user changed are kept.
+        title = entry.title
+        if (match := _EMAIL_TITLE.fullmatch(title)) and (
+            masked := mask_email(match["v2"] or match["v1"])
+        ):
+            title = f"Mazda ({masked})"
+        hass.config_entries.async_update_entry(entry, title=title, minor_version=5)
 
     return True
 
@@ -676,10 +708,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: MazdaConfigEntry) -> bo
             except Exception:
                 pass
 
-        if entry_data.fcm_listener:
-            # Deleting the FID on reload would leave a stale fid in entry.data
-            # causing a 404 on next startup when refreshing the FIS auth token.
-            await entry_data.fcm_listener.async_stop(unregister=False)
+        # The FCM listener is stopped by the entry.async_on_unload callback
+        # registered in async_setup_entry (runs after this returns True).
 
     return unload_ok
 
@@ -688,22 +718,38 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Called only when the config entry is permanently deleted by the user.
 
     async_unload_entry runs first (MCS connection closed, session detached).
-    hass.data for this entry has already been cleaned up by that point, so
+    entry.runtime_data has already been cleaned up by that point, so
     we read cleanup state directly from entry.data.
 
-    Deletes the Firebase Installation so that Mazda's backend receives
+    Invalidates the FCM token at Firebase so that Mazda's backend receives
     INVALID_REGISTRATION on its next push delivery attempt and removes the
-    stale Conductor entry.  Skipped automatically if no FIS credentials exist
-    (legacy GCM-only path or entry never fully set up).
+    stale Conductor entry.  FIS-path credentials delete the Firebase
+    Installation; credentials from the plain GCM register3 fallback (no fid)
+    send a GCM unregister instead.  Both are best-effort.  Skipped if the
+    entry has no FCM credentials (push never enabled or never set up).
     """
-    from .pymazda.push._register import fis_delete_installation  # noqa: PLC0415
+    from .pymazda.push._register import (  # noqa: PLC0415
+        fis_delete_installation,
+        gcm_unregister,
+    )
 
     creds = entry.data.get(CONF_FCM_CREDENTIALS) or {}
     fid = creds.get("fid")
     refresh_token = creds.get("refresh_token")
+    android_id = creds.get("android_id")
+    security_token = creds.get("security_token")
+    token = creds.get("token")
     if fid and refresh_token:
         async with aiohttp.ClientSession() as session:
             await fis_delete_installation(session, fid=fid, refresh_token=refresh_token)
+    elif android_id and security_token and token:
+        async with aiohttp.ClientSession() as session:
+            await gcm_unregister(
+                session,
+                android_id=android_id,
+                security_token=security_token,
+                fcm_token=token,
+            )
 
 
 class MazdaEntity(CoordinatorEntity):

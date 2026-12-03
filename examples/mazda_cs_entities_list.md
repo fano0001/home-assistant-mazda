@@ -5,6 +5,7 @@
 | Platform | Entity (key) | Entity name | Feature gating |
 |---|---|---|---|
 | **sensor** | `vehicle_status_timestamp` | Vehicle status last updated | Last time the vehicle sent an update to the server |
+| **sensor** | `location_timestamp` | Location last updated | When the reported position was acquired (newer of the two status frames) |
 | **sensor** | `odometer` | Odometer |  |
 | **sensor** | `front_left_tire_pressure` | Front left tire pressure |  |
 | **sensor** | `front_right_tire_pressure` | Front right tire pressure |  |
@@ -32,13 +33,12 @@
 | **binary_sensor** | `brake_oil_level_warning` | Brake oil level warning |  |
 | **binary_sensor** | `pw_sav_mode` | Power saving mode | `!= 2` |
 | **binary_sensor** | `tns_lamp` | Exterior lights-on warning |  |
-| **binary_sensor** | `health_lights_problem` | Light problem warning | One sensor for 7 bulbs, see entity details for each bulb |
+| **binary_sensor** | `health_lights_problem` | Light problem warning | One sensor for 7 bulbs, see entity details for each bulb. Only created when the account has the Health Report service |
 | **lock** | `lock` | Lock |  |
-| **device_tracker** | `device_tracker` | Device tracker |  |
+| **device_tracker** | `location` | Location |  |
 | **select** | `flash_light_count` | Flash light count | `hasFlashLight` |
 | **select** | `vehicle_image` | Vehicle image | MyMazda vehicle images option (default off); options are the MyMazda home-screen images for the model |
 | **image** | `vehicle_image` | Vehicle image | MyMazda vehicle images option (default off); shows the image picked in the select; image list fetched when the integration loads |
-| **switch** | `push_notification_events` | Push notification events |  |
 | **button** | `start_engine` | Start engine | `hasRemoteStart` |
 | **button** | `stop_engine` | Stop engine | `hasRemoteStart` |
 | **button** | `turn_on_hazard_lights` | Turn on hazard lights | `hasFlashLight` |
@@ -55,7 +55,7 @@
 | **sensor** | `drive1_fuel_consumption` | Drive 1 fuel consumption | `region != "MNAO"` |
 | **sensor** | `drive1_fuel_efficiency_mpg` | Drive 1 fuel efficiency (MPG) | `region == "MNAO"` |
 | **sensor** | `drive1_fuel_consumption_gal100mi` | Drive 1 fuel consumption (gal/100mi) | `region == "MNAO"` |
-| **sensor** | `dr_oil_deteriorate_level` | Oil health |  |
+| **sensor** | `dr_oil_deteriorate_level` | Oil life remaining |  |
 | **sensor** | `next_oil_change_distance` | Next oil change distance |  |
 | **binary_sensor** | `fuel_lid` | Fuel lid |  |
 | **binary_sensor** | `oil_level_warning` | Oil level warning |  |

@@ -25,7 +25,6 @@ class MazdaSensorRequiredKeysMixin:
     """Mixin for required keys."""
 
     # Function to determine the value for this sensor, given the coordinator data
-    # and the configured unit system
     value: Callable[[dict[str, Any]], StateType]
 
 
@@ -166,6 +165,15 @@ SENSOR_ENTITIES = [
         entity_category=EntityCategory.DIAGNOSTIC,
         is_supported=lambda data: data["status"]["lastUpdatedTimestamp"] is not None,
         value=lambda data: data["status"]["lastUpdatedTimestamp"],
+    ),
+    MazdaSensorEntityDescription(
+        key="location_timestamp",
+        translation_key="location_timestamp",
+        icon="mdi:map-clock",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        is_supported=lambda data: data["status"]["positionTimestamp"] is not None,
+        value=lambda data: data["status"]["positionTimestamp"],
     ),
     MazdaSensorEntityDescription(
         key="fuel_remaining_percentage",
@@ -385,7 +393,8 @@ SENSOR_ENTITIES = [
         native_unit_of_measurement=UnitOfLength.KILOMETERS,
         state_class=SensorStateClass.MEASUREMENT,
         entity_category=EntityCategory.DIAGNOSTIC,
-        is_supported=lambda data: data["status"]["maintenanceInfo"]["nextMaintenanceDistanceKm"] is not None,
+        # 65535 or more: not supported or not enabled. Negative is kept, as in the app.
+        is_supported=lambda data: data["status"]["maintenanceInfo"]["nextMaintenanceDistanceKm"] is not None and data["status"]["maintenanceInfo"]["nextMaintenanceDistanceKm"] < 65535,
         value=lambda data: data["status"]["maintenanceInfo"]["nextMaintenanceDistanceKm"],
     ),
     MazdaSensorEntityDescription(
@@ -404,7 +413,8 @@ SENSOR_ENTITIES = [
         native_unit_of_measurement=UnitOfLength.KILOMETERS,
         state_class=SensorStateClass.MEASUREMENT,
         entity_category=EntityCategory.DIAGNOSTIC,
-        is_supported=lambda data: data["hasFuel"] and data["status"]["oilMaintenanceInfo"]["nextOilChangeDistanceKm"] is not None,
+        # 65535 or out of range: not supported or not enabled
+        is_supported=lambda data: data["hasFuel"] and data["status"]["oilMaintenanceInfo"]["nextOilChangeDistanceKm"] is not None and 0 <= data["status"]["oilMaintenanceInfo"]["nextOilChangeDistanceKm"] < 65535,
         value=lambda data: data["status"]["oilMaintenanceInfo"]["nextOilChangeDistanceKm"],
     ),
     MazdaSensorEntityDescription(
@@ -511,5 +521,13 @@ class MazdaSensorEntity(MazdaEntity, SensorEntity):
 
     @property
     def native_value(self) -> StateType:
-        """Return the state of the sensor."""
+        """Return the state of the sensor, or None (unknown) once its field is gone.
+
+        ``is_supported`` decides at setup whether the entity is created. Checking
+        it again here keeps a later null or out-of-range value from raising in
+        ``value``. The poll itself worked, so the entity stays available and
+        reports unknown; a failed poll still makes it unavailable.
+        """
+        if not self.entity_description.is_supported(self.data):
+            return None
         return self.entity_description.value(self.data)

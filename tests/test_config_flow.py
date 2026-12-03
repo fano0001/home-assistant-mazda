@@ -5,10 +5,15 @@ from unittest.mock import AsyncMock, patch
 
 import jwt
 import pytest
-from homeassistant.config_entries import SOURCE_REAUTH, SOURCE_USER
+from homeassistant.config_entries import (
+    SOURCE_REAUTH,
+    SOURCE_RECONFIGURE,
+    SOURCE_USER,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
-from homeassistant.helpers import config_entry_oauth2_flow
+from homeassistant.helpers import aiohttp_client, config_entry_oauth2_flow
+from homeassistant.helpers.translation import async_get_translations
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from yarl import URL
 
@@ -20,6 +25,10 @@ from custom_components.mazda_cs.const import (
     OAUTH2_HOSTS,
 )
 from custom_components.mazda_cs.oauth import MazdaOAuth2Implementation
+from custom_components.mazda_cs.pymazda.exceptions import (
+    MazdaConnectionException,
+    MazdaTermsNotAcceptedException,
+)
 
 TOKEN = {
     "access_token": "access",
@@ -36,7 +45,7 @@ def _entry(region: str) -> MockConfigEntry:
         unique_id=f"sub-{region}",
         data=data,
         version=2,
-        minor_version=4,
+        minor_version=5,
     )
 
 
@@ -150,13 +159,13 @@ def mock_setup_entry():
         yield setup
 
 
-async def _start_manual(hass: HomeAssistant) -> dict:
+async def _start_manual(hass: HomeAssistant, region: str = "MNAO") -> dict:
     """Start a user flow and pick the manual sign-in from the menu."""
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": SOURCE_USER}
     )
     result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {"region": "MNAO"}
+        result["flow_id"], {"region": region}
     )
     assert result["type"] is FlowResultType.MENU
     assert result["menu_options"] == ["auth", "auth_manual"]
@@ -183,9 +192,11 @@ async def test_manual_paste_creates_entry(
         )
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert result["title"] == "Mazda (driver@example.com)"
+    assert result["title"] == "Mazda (dr•••@ex•••.com)"
     assert result["result"].unique_id == _SUB
     assert result["data"]["region"] == "MNAO"
+    # Push is on by default for a new entry
+    assert result["result"].options == {"enable_push_notifications": True}
     # Same shape the OAuth callback view would have handed the flow
     external_data = mock_resolve.call_args.args[0]
     assert external_data["code"] == "auth-code"
@@ -259,7 +270,7 @@ async def test_reauth_manual_paste(hass: HomeAssistant, mock_setup_entry) -> Non
         unique_id=_SUB,
         data={"auth_implementation": DOMAIN, "region": "MME", "token": dict(TOKEN)},
         version=2,
-        minor_version=4,
+        minor_version=5,
     )
     entry.add_to_hass(hass)
 
@@ -282,3 +293,231 @@ async def test_reauth_manual_paste(hass: HomeAssistant, mock_setup_entry) -> Non
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reauth_successful"
     assert entry.data["token"]["access_token"] == token["access_token"]
+
+
+async def test_reauth_with_other_account_aborts(
+    hass: HomeAssistant, mock_setup_entry
+) -> None:
+    """Signing in as a different account during reauth leaves the entry untouched."""
+    entry = _entry("MNAO")  # unique_id "sub-MNAO", not the token's sub
+    entry.add_to_hass(hass)
+
+    result = await _start_reauth(hass, entry)
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "auth_manual"}
+    )
+    authorize_url = result["description_placeholders"]["authorize_url"]
+
+    with patch(_RESOLVE_EXTERNAL_DATA, return_value=_token()):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {"callback_url": _callback_url(authorize_url, code="auth-code")},
+        )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "wrong_account"
+    assert await _abort_text(hass, result)
+    assert entry.unique_id == "sub-MNAO"
+    assert entry.data["token"] == TOKEN
+    mock_setup_entry.assert_not_called()
+
+
+async def _finish_manual(
+    hass: HomeAssistant, region: str = "MNAO", token: dict | None = None
+) -> dict:
+    """Run the manual sign-in through to the account lookups."""
+    result = await _start_manual(hass, region)
+    authorize_url = result["description_placeholders"]["authorize_url"]
+    with patch(_RESOLVE_EXTERNAL_DATA, return_value=token or _token()):
+        return await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {"callback_url": _callback_url(authorize_url, code="auth-code")},
+        )
+
+
+async def test_same_account_twice_aborts(
+    hass: HomeAssistant, mock_client, mock_setup_entry
+) -> None:
+    """A second setup of an account that already has an entry is refused."""
+    MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=_SUB,
+        data={"auth_implementation": DOMAIN, "region": "MNAO", "token": dict(TOKEN)},
+        version=2,
+        minor_version=5,
+    ).add_to_hass(hass)
+
+    result = await _finish_manual(hass)
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+    assert await _abort_text(hass, result)
+    assert len(hass.config_entries.async_entries(DOMAIN)) == 1
+    # Refused before any Mazda lookup
+    mock_client.get_user_info.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "access_token",
+    [
+        pytest.param("not-a-jwt", id="undecodable"),
+        pytest.param(
+            jwt.encode({"name": "x"}, "test-signing-key-" * 2, algorithm="HS256"),
+            id="no-sub",
+        ),
+        pytest.param(None, id="missing"),
+    ],
+)
+async def test_token_without_account_id_aborts(
+    hass: HomeAssistant, mock_client, mock_setup_entry, access_token
+) -> None:
+    """A token that does not name the account (JWT sub) aborts with oauth_error."""
+    token = _token()
+    if access_token is None:
+        del token["access_token"]
+    else:
+        token["access_token"] = access_token
+
+    result = await _finish_manual(hass, token=token)
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "oauth_error"
+    assert await _abort_text(hass, result)
+    assert not hass.config_entries.async_entries(DOMAIN)
+    mock_client.get_user_info.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (MazdaConnectionException("timeout"), "cannot_connect"),
+        (Exception("unexpected"), "cannot_connect"),
+        (MazdaTermsNotAcceptedException("400C01"), "terms_not_accepted"),
+    ],
+)
+async def test_account_lookup_failure_aborts(
+    hass: HomeAssistant, mock_client, mock_setup_entry, error, reason
+) -> None:
+    """A failed getUserInfo aborts instead of creating a title-only entry."""
+    mock_client.get_user_info.side_effect = error
+
+    result = await _finish_manual(hass)
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == reason
+    assert not hass.config_entries.async_entries(DOMAIN)
+
+
+async def test_account_lookups_share_one_client_on_ha_session(
+    hass: HomeAssistant, mock_setup_entry
+) -> None:
+    """Outside NA both lookups use one client on HA's session, which stays open."""
+    with patch("custom_components.mazda_cs.config_flow.MazdaAPI") as client_cls:
+        client = client_cls.return_value
+        client.get_user_info = AsyncMock(
+            return_value={"userInfo": {}, "custId": "cust-1", "usherId": "usher-1"}
+        )
+        client.get_cv_user_ids = AsyncMock(
+            return_value={"data": {"customerInfo": {"internalUserId": 42}}}
+        )
+        client.close = AsyncMock()
+
+        result = await _finish_manual(hass, "MME")
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["title"] == f"Mazda ({_SUB[:8]})"
+    assert result["data"]["conductor_customer_id"] == "cust-1"
+    assert result["data"]["conductor_usher_id"] == "usher-1"
+    assert result["data"]["conductor_internal_id"] == "42"
+    client_cls.assert_called_once()
+    assert client_cls.call_args.kwargs["websession"] is (
+        aiohttp_client.async_get_clientsession(hass)
+    )
+    client.get_cv_user_ids.assert_awaited_once()
+    client.close.assert_not_awaited()
+
+
+async def test_title_falls_back_when_contact_address_is_not_an_email(
+    hass: HomeAssistant, mock_client, mock_setup_entry
+) -> None:
+    """A contact address that cannot be masked never reaches the title."""
+    mock_client.get_user_info = AsyncMock(
+        return_value={"userInfo": {"contactMailAddress": "not-an-email"}}
+    )
+
+    result = await _finish_manual(hass)
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["title"] == f"Mazda ({_SUB[:8]})"
+
+
+async def test_internal_id_failure_does_not_block_setup(
+    hass: HomeAssistant, mock_client, mock_setup_entry
+) -> None:
+    """getCvUserIds is only needed for push, so its failure still creates the entry."""
+    mock_client.get_cv_user_ids = AsyncMock(side_effect=MazdaConnectionException("x"))
+
+    result = await _finish_manual(hass, "MME")
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["title"] == "Mazda (dr•••@ex•••.com)"
+    assert "conductor_internal_id" not in result["data"]
+
+
+# ---------------------------------------------------------------------------
+# Abort texts — a reason without a string shows up as its raw key.
+# ---------------------------------------------------------------------------
+
+
+async def _abort_text(hass: HomeAssistant, result: dict) -> str | None:
+    """Return this integration's English text for an abort result."""
+    strings = await async_get_translations(hass, "en", "config", {DOMAIN})
+    return strings.get(f"component.{DOMAIN}.config.abort.{result['reason']}")
+
+
+async def test_reconfigure_abort_has_a_text(
+    hass: HomeAssistant, mock_setup_entry
+) -> None:
+    """Saving the push setting ends in a translated abort."""
+    entry = _entry("MNAO")
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id},
+    )
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"enable_push_notifications": True}
+    )
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert await _abort_text(hass, result) == "Reconfiguration was successful"
+
+
+async def test_rejected_sign_in_abort_has_a_text(hass: HomeAssistant) -> None:
+    """A sign-in error forwarded by the browser extension ends in a translated abort."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"region": "MNAO"}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "auth"}
+    )
+    assert result["type"] is FlowResultType.EXTERNAL_STEP
+
+    await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"state": {}, "error": "access_denied"}
+    )
+    result = await hass.config_entries.flow.async_configure(result["flow_id"])
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "user_rejected_authorize"
+    text = await _abort_text(hass, result)
+    assert text.format(**result["description_placeholders"]) == (
+        "Account linking rejected: access_denied"
+    )

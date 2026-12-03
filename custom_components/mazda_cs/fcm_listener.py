@@ -12,6 +12,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from .const import CONF_FCM_CREDENTIALS
 from .locales import resolve_locale
+from .pymazda.connection import tail
 
 try:
     from .pymazda.push import MazdaPushClient
@@ -45,6 +46,11 @@ _REFRESH_CODES = frozenset(
     ]
 )
 
+# Remote command result pushes. A result ID ending "_02" means the command
+# failed ("_01" success); "_02" is confirmed live for 001, assumed for 021.
+_REMOTE_RESULT_CODES = frozenset(["001", "021"])
+_FAILED_RESULT_SUFFIX = "_02"
+
 # Action codes documented but not requiring a refresh:
 # "009",   # INBOX_BCALL_HIGH - B-Call high priority
 # "014",   # INBOX_BCALL_LOW - B-Call low priority
@@ -62,8 +68,9 @@ class MazdaFcmListener:
     """Manages an Android FCM push subscription for one config entry.
 
     Lifecycle:
-        1. ``async_start()`` — registers with GCM/FCM (lightweight re-check-in
-           if stored credentials exist, otherwise full registration).  Returns
+        1. ``async_start()`` — registers with GCM/FCM (re-check-in and
+           re-registration if stored credentials exist, otherwise full
+           registration).  Returns
            the FCM token, or ``None`` if unavailable.
         2. Pass the token to ``mazda_client.attach(fcm_token=token)`` so
            Mazda's backend knows where to push notifications.
@@ -72,9 +79,10 @@ class MazdaFcmListener:
     Credential persistence:
         GCM credentials (android_id, security_token, token) are stored in
         ``entry.data[CONF_FCM_CREDENTIALS]``, the same mechanism used for
-        OAuth tokens.  On explicit removal the FCM token is invalidated at
-        Firebase (GCM unregister) and a fresh registration will occur on
-        the next setup.
+        OAuth tokens.  On explicit removal ``async_remove_entry`` invalidates
+        the token at Firebase (deletes the Firebase Installation, or sends a
+        GCM unregister for fallback credentials without one) and a fresh
+        registration will occur on the next setup.
     """
 
     def __init__(
@@ -119,7 +127,7 @@ class MazdaFcmListener:
         if stored:
             _LOGGER.debug(
                 "FCM: loaded credentials from entry.data (android_id=%s)",
-                stored.get("android_id"),
+                tail(stored.get("android_id")),
             )
 
         self._client = MazdaPushClient(
@@ -170,18 +178,18 @@ class MazdaFcmListener:
         _LOGGER.debug(
             "Conductor registration: region=%s userId=%s primaryId=%s partner2Id=%s partner1Id=%s deviceId=%s",
             self._region,
-            effective_user_id or "(MISSING)",
-            effective_primary_id or "(MISSING)",
-            effective_partner2_id or "(MISSING)",
-            effective_partner1_id or "(MISSING)",
-            self._conductor_device_id or "(MISSING)",
+            tail(effective_user_id),
+            tail(effective_primary_id),
+            tail(effective_partner2_id),
+            tail(effective_partner1_id),
+            tail(self._conductor_device_id),
         )
         resolved = resolve_locale(
             self._region,
             self._hass.config.language,
             self._hass.config.country,
         )
-        result = await self._client.register_with_conductor(
+        await self._client.register_with_conductor(
             self._region,
             language=resolved.language,
             locale=resolved.locale,
@@ -191,14 +199,6 @@ class MazdaFcmListener:
             partner2_id=effective_partner2_id,
             conductor_device_id=self._conductor_device_id or None,
         )
-        if result:
-            status, text = result
-            if status == 200:
-                _LOGGER.debug("Conductor updateuser succeeded")
-            else:
-                _LOGGER.warning(
-                    "Conductor updateuser returned HTTP %d: %s", status, text
-                )
 
         return self._fcm_token
 
@@ -217,16 +217,11 @@ class MazdaFcmListener:
             _LOGGER.debug("FCM client cleanup after failure: %s", ex)
         self._client = None
 
-    async def async_stop(self, unregister: bool = False) -> None:
-        """Stop the FCM listener connection.
-
-        ``unregister=True``: invalidate the FCM token at Firebase so that Mazda's
-        backend receives INVALID_REGISTRATION on the next push delivery attempt.
-        Pass this when the integration is being fully removed, not just restarted.
-        """
+    async def async_stop(self) -> None:
+        """Stop the FCM listener connection."""
         if self._client:
             try:
-                await self._client.stop(unregister=unregister)
+                await self._client.stop()
             except Exception as ex:  # noqa: BLE001
                 _LOGGER.debug("FCM stop error (ignored): %s", ex)
             self._client = None
@@ -241,7 +236,7 @@ class MazdaFcmListener:
         self._hass.config_entries.async_update_entry(self._entry, data=new_data)
         _LOGGER.debug(
             "FCM credentials updated (android_id=%s), persisted to entry.data",
-            credentials.get("android_id"),
+            tail(credentials.get("android_id")),
         )
 
     def _on_mcs_state(self, connected: bool) -> None:
@@ -249,7 +244,7 @@ class MazdaFcmListener:
 
         Only flips the interval once ``enable_push_based_interval()`` has been
         called — i.e. once the account is confirmed eligible (push enabled and
-        the account has remote/status permissions).
+        the account has the vehicleStatusAlert permission).
         """
         self._mcs_connected = connected
         if not self._push_based_interval:
@@ -265,13 +260,44 @@ class MazdaFcmListener:
         """Allow MCS connection state to flip the coordinator interval 3↔6 min.
 
         Called from ``async_setup_entry`` once the account is confirmed to have
-        remote/status permissions and FCM registration succeeded.  If MCS is
+        the vehicleStatusAlert permission and FCM registration succeeded.  If MCS is
         already connected when this is called, the interval is promoted to 6
         min immediately; otherwise it stays at 3 until MCS comes up.
         """
         self._push_based_interval = True
         self._coordinator.update_interval = timedelta(
             minutes=6 if self._mcs_connected else 3
+        )
+
+    def _clear_assumed_state_on_failure(
+        self, action_code: str, payload: dict[str, Any]
+    ) -> None:
+        """Clear a vehicle's assumed values when Mazda reports a remote command failed.
+
+        The assumed value (e.g. "Locked") is saved once Mazda accepts a command.
+        If the car then never answers, it uploads nothing newer than the press,
+        so the refresh alone would keep showing the assumed value for up to
+        10 minutes. Clearing every assumed value for the vehicle only changes the
+        one still winning: an earlier command that succeeded made the car upload
+        a newer status, so its API value already wins.
+        """
+        if action_code not in _REMOTE_RESULT_CODES or not str(
+            payload.get("r", "")
+        ).endswith(_FAILED_RESULT_SUFFIX):
+            return
+        vin = payload.get("v")
+        vehicle = next(
+            (v for v in self._coordinator.data or [] if v.get("vin") == vin), None
+        )
+        if vehicle is None:
+            _LOGGER.debug(
+                "Failure push for unknown vehicle %s; assumed state left as is",
+                tail(vin),
+            )
+            return
+        self._entry.runtime_data.client.clear_assumed_values(vehicle["id"])
+        _LOGGER.debug(
+            "Remote command failed for vehicle %s; cleared assumed state", tail(vin)
         )
 
     def _on_notification(self, payload: dict[str, Any]) -> None:
@@ -303,6 +329,9 @@ class MazdaFcmListener:
                 "data": payload,
             },
         )
+
+        # Before the refresh, so the refresh shows the car's real state.
+        self._clear_assumed_state_on_failure(action_code, payload)
 
         if action_code in _REFRESH_CODES:
             _LOGGER.debug(

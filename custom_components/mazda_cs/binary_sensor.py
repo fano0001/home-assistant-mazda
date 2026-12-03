@@ -213,7 +213,8 @@ BINARY_SENSOR_ENTITIES = [
         icon="mdi:power-sleep",
         entity_category=EntityCategory.DIAGNOSTIC,
         is_supported=lambda data: data["status"]["vehicleCondition"]["pwSavMode"] is not None and data["status"]["vehicleCondition"]["pwSavMode"] != 2,
-        value_fn=lambda data: bool(data["status"]["vehicleCondition"]["pwSavMode"]),
+        # 1 is the only "on" value; 2 means not supported (see is_supported).
+        value_fn=lambda data: data["status"]["vehicleCondition"]["pwSavMode"] == 1,
     ),
     MazdaBinarySensorEntityDescription(
         key="oil_level_warning",
@@ -272,7 +273,7 @@ async def async_setup_entry(
     config_entry: MazdaConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Set up the sensor platform."""
+    """Set up the binary sensor platform."""
     client = config_entry.runtime_data.client
     coordinator = config_entry.runtime_data.coordinator
     health_coordinator = config_entry.runtime_data.health_coordinator
@@ -283,11 +284,17 @@ async def async_setup_entry(
         for description in BINARY_SENSOR_ENTITIES
         if description.is_supported(data)
     ]
-    entities += [
-        MazdaHealthBinarySensorEntity(client, coordinator, health_coordinator, index, description)
-        for index in range(len(coordinator.data))
-        for description in HEALTH_BINARY_SENSOR_ENTITIES
-    ]
+    # Without the healthReports service the health coordinator never polls,
+    # so its entities would stay unknown forever.
+    if config_entry.runtime_data.health_report_available:
+        entities += [
+            MazdaHealthBinarySensorEntity(
+                client, coordinator, health_coordinator, index, description
+            )
+            for index, data in enumerate(coordinator.data)
+            for description in HEALTH_BINARY_SENSOR_ENTITIES
+            if description.is_supported(data)
+        ]
     async_add_entities(entities)
 
 
@@ -305,12 +312,20 @@ class MazdaBinarySensorEntity(MazdaEntity, BinarySensorEntity):
 
     @property
     def is_on(self):
-        """Return the state of the binary sensor."""
+        """Return the state of the binary sensor, or None (unknown) once its field is gone.
+
+        ``is_supported`` decides at setup whether the entity is created. Checking
+        it again here keeps a later null or unsupported value from showing as
+        "off". The poll itself worked, so the entity stays available and reports
+        unknown; a failed poll still makes it unavailable.
+        """
+        if not self.entity_description.is_supported(self.data):
+            return None
         return self.entity_description.value_fn(self.data)
 
 
 class MazdaHealthBinarySensorEntity(MazdaEntity, BinarySensorEntity):
-    """Binary sensor backed by the 12-hour health report coordinator."""
+    """Binary sensor backed by the daily health report coordinator."""
 
     entity_description: MazdaBinarySensorEntityDescription
 

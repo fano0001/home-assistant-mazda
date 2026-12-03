@@ -36,6 +36,19 @@ MCS_HOST = "mtalk.google.com"
 MCS_PORT = 5228
 MCS_VERSION = 41
 MCS_SELECTIVE_ACK_ID = 12
+# Real MCS stanzas are a few KB (FCM data payloads are capped at 4 KB), so a
+# larger length prefix means the stream is not one we can parse.
+_MAX_MESSAGE_SIZE = 1 << 20
+# 5 varint bytes carry 35 bits, enough for any 32-bit length.
+_MAX_VARINT_BYTES = 5
+# Wait between reconnect cycles: doubles from the minimum up to the maximum,
+# back to the minimum after a successful login.
+_RECONNECT_DELAY_MIN = 3
+_RECONNECT_DELAY_MAX = 900
+# Drop the link after this many client heartbeat intervals with no traffic,
+# i.e. two unanswered pings. A healthy link peaks just under 2 intervals
+# (a ping goes out after 1 quiet interval, its ack arrives right after).
+_DEAD_LINK_HEARTBEATS = 3
 
 # Maps protobuf message type to its integer tag in the MCS wire format
 _TAG_BY_TYPE: dict[type, int] = {
@@ -55,6 +68,10 @@ MessageCallback = Callable[[dict[str, Any]], None]
 
 class _McsServerClose(Exception):
     """Raised when the MCS server sends a Close stanza (expected periodic reconnect)."""
+
+
+class _McsProtocolError(Exception):
+    """Raised when the stream does not follow the MCS wire format; triggers a reconnect."""
 
 
 class McsClient:
@@ -97,6 +114,7 @@ class McsClient:
         self._last_message_time: float | None = None
         self._persistent_ids: list[str] = []
         self._is_connected = False
+        self._reconnect_delay = _RECONNECT_DELAY_MIN
 
     def _set_connected(self, value: bool) -> None:
         if value == self._is_connected:
@@ -107,9 +125,6 @@ class McsClient:
                 self._on_connection_state(value)
             except Exception:  # noqa: BLE001
                 _LOGGER.exception("MCS: on_connection_state callback failed")
-
-    def is_started(self) -> bool:
-        return self._do_listen and bool(self._tasks) and not all(t.done() for t in self._tasks)
 
     async def start(self) -> None:
         """Start the MCS listener as background tasks."""
@@ -153,13 +168,13 @@ class McsClient:
 
     async def _read_varint(self) -> int:
         res = shift = 0
-        while True:
+        for _ in range(_MAX_VARINT_BYTES):
             (b,) = struct.unpack("B", await self._reader.readexactly(1))  # type: ignore[union-attr]
             res |= (b & 0x7F) << shift
             if not (b & 0x80):
-                break
+                return res
             shift += 7
-        return res
+        raise _McsProtocolError(f"length prefix longer than {_MAX_VARINT_BYTES} bytes")
 
     async def _send(self, msg: Any) -> None:
         tag = _TAG_BY_TYPE[type(msg)]
@@ -174,12 +189,16 @@ class McsClient:
             hdr = await self._reader.readexactly(2)  # type: ignore[union-attr]
             version, tag = struct.unpack("BB", hdr)
             if version < MCS_VERSION and version != 38:
-                raise RuntimeError(f"MCS protocol version {version} unsupported")
+                raise _McsProtocolError(f"protocol version {version} unsupported")
             self._first_message = False
         else:
             (tag,) = struct.unpack("B", await self._reader.readexactly(1))  # type: ignore[union-attr]
 
         size = await self._read_varint()
+        if size > _MAX_MESSAGE_SIZE:
+            raise _McsProtocolError(
+                f"message size {size} exceeds {_MAX_MESSAGE_SIZE} bytes"
+            )
         buf = await self._reader.readexactly(size)
 
         msg_class = _TYPE_BY_TAG.get(tag)
@@ -216,6 +235,9 @@ class McsClient:
             self._first_message = True
             self._input_stream_id = 0
             self._last_stream_id_reported = -1
+            # Start the new link's silence clock now, so _monitor doesn't judge
+            # it by the previous link's last message.
+            self._last_message_time = time.monotonic()
             _LOGGER.debug("MCS: connected to %s:%d", MCS_HOST, MCS_PORT)
             return True
         except OSError as ex:
@@ -330,10 +352,22 @@ class McsClient:
                 msg.id, msg.jid, msg.stream_id, msg.server_timestamp, error_code, error_msg,
             )
             if has_error and error_code != 0:
-                _LOGGER.error("MCS: login failed — error_code=%d message=%r", error_code, error_msg)
-            else:
-                _LOGGER.info("MCS: logged in successfully")
-                self._persistent_ids = []
+                # A just-issued device secret can be rejected on the first try
+                # and accepted on the retry. Every later login follows a backoff,
+                # which raises the delay above the minimum.
+                _LOGGER.log(
+                    logging.DEBUG
+                    if self._reconnect_delay == _RECONNECT_DELAY_MIN
+                    else logging.ERROR,
+                    "MCS: login failed — error_code=%d message=%r",
+                    error_code,
+                    error_msg,
+                )
+                raise ConnectionResetError(f"MCS login failed: {error_code}")
+            _LOGGER.info("MCS: logged in successfully")
+            self._persistent_ids = []
+            self._reconnect_delay = _RECONNECT_DELAY_MIN
+            self._set_connected(True)
             return
 
         if isinstance(msg, Close):
@@ -346,12 +380,14 @@ class McsClient:
 
         if isinstance(msg, DataMessageStanza):
             data = self._parse_data_message(msg)
-            self._persistent_ids.append(msg.persistent_id)
-            await self._send_selective_ack(msg.persistent_id)
+            # Deliver before the ack: the ack raises if the link has ended, and
+            # the next login reports every recorded ID as received.
             try:
                 self._on_message(data)
             except Exception:  # noqa: BLE001
                 _LOGGER.exception("MCS: exception in on_message callback")
+            self._persistent_ids.append(msg.persistent_id)
+            await self._send_selective_ack(msg.persistent_id)
             return
 
         if isinstance(msg, HeartbeatPing):
@@ -373,15 +409,15 @@ class McsClient:
                 if not self._do_listen:
                     return
                 _LOGGER.warning(
-                    "MCS: could not connect after %d retries, retrying in 24h",
+                    "MCS: could not connect after %d retries, retrying in %ds",
                     self._retry_count,
+                    self._reconnect_delay,
                 )
-                await asyncio.sleep(86400)
+                await self._backoff()
                 continue
 
             try:
                 await self._login()
-                self._set_connected(True)
                 while self._do_listen:
                     msg = await self._recv()
                     if msg is not None:
@@ -392,6 +428,10 @@ class McsClient:
             except _McsServerClose:
                 if not self._do_listen:
                     return
+            except _McsProtocolError as ex:
+                if not self._do_listen:
+                    return
+                _LOGGER.warning("MCS: %s, reconnecting", ex)
             except (OSError, EOFError, asyncio.IncompleteReadError, ConnectionResetError, ssl.SSLError) as ex:
                 if not self._do_listen:
                     return
@@ -405,10 +445,15 @@ class McsClient:
                 await self._close_writer()
 
             if self._do_listen:
-                await asyncio.sleep(3)
+                await self._backoff()
+
+    async def _backoff(self) -> None:
+        """Wait before reconnecting; the wait doubles until a login succeeds."""
+        await asyncio.sleep(self._reconnect_delay)
+        self._reconnect_delay = min(self._reconnect_delay * 2, _RECONNECT_DELAY_MAX)
 
     async def _monitor(self) -> None:
-        """Send client heartbeats when the server goes quiet."""
+        """Send client heartbeats when the server goes quiet; drop a dead link."""
         while self._do_listen:
             await asyncio.sleep(self._client_hb)
             if (
@@ -417,7 +462,14 @@ class McsClient:
                 and self._writer is not None
             ):
                 age = time.monotonic() - self._last_message_time
-                if age >= self._client_hb:
+                if age >= _DEAD_LINK_HEARTBEATS * self._client_hb:
+                    # Two pings went unanswered. Aborting unblocks _recv at once,
+                    # so _listen reconnects. A graceful close would wait 30 s
+                    # for a TLS close_notify the dead peer never sends.
+                    _LOGGER.debug("MCS: no traffic for %.0fs, dropping connection", age)
+                    self._writer.transport.abort()
+                    await self._close_writer()
+                elif age >= self._client_hb:
                     try:
                         ping = HeartbeatPing()
                         if self._has_new_stream_id():

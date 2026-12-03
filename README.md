@@ -1,12 +1,37 @@
 
+<p align="center">
+  <a href="https://github.com/fano0001/home-assistant-mazda/actions/workflows/tests.yaml?query=branch%3Amain">
+    <img src="https://img.shields.io/github/actions/workflow/status/fano0001/home-assistant-mazda/tests.yaml?branch=main&label=tests&logo=github&style=flat-square" alt="Tests">
+  </a>
+  <a href="https://github.com/fano0001/home-assistant-mazda/actions/workflows/hassfest.yaml?query=branch%3Amain">
+    <img src="https://img.shields.io/github/actions/workflow/status/fano0001/home-assistant-mazda/hassfest.yaml?branch=main&label=hassfest&logo=home-assistant&logoColor=fff&style=flat-square" alt="hassfest">
+  </a>
+  <a href="https://github.com/fano0001/home-assistant-mazda/actions/workflows/validate.yaml?query=branch%3Amain">
+    <img src="https://img.shields.io/github/actions/workflow/status/fano0001/home-assistant-mazda/validate.yaml?branch=main&label=HACS%20validation&logo=github&style=flat-square" alt="HACS validation">
+  </a>
+</p>
+<p align="center">
+  <a href="https://hacs.xyz/docs/faq/custom_repositories/">
+    <img src="https://img.shields.io/badge/HACS-Custom-41BDF5.svg?style=flat-square" alt="HACS Custom">
+  </a>
+  <a href="https://github.com/fano0001/home-assistant-mazda/releases/latest">
+    <img src="https://img.shields.io/github/v/release/fano0001/home-assistant-mazda?style=flat-square" alt="Latest release">
+  </a>
+  <img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Ffano0001%2Fhome-assistant-mazda%2Fmain%2Fhacs.json&query=%24.homeassistant&prefix=%E2%89%A5%20&label=Home%20Assistant&logo=home-assistant&logoColor=fff&color=41BDF5&style=flat-square" alt="Minimum Home Assistant version">
+  <a href="https://github.com/astral-sh/ruff">
+    <img src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json&style=flat-square" alt="Ruff">
+  </a>
+  <img src="https://img.shields.io/github/license/fano0001/home-assistant-mazda?style=flat-square" alt="License">
+</p>
+
 # Introduction
 This is a fork of the Mazda Connected Services integration originally written by bdr99 that has been packaged into a HACS compatible custom integration. The original code was part of the Home Assistant core integrations prior to a DMCA takedown notice issue by Mazda Motor Corporation.  It should restore all functionality previously available in the core integration.
 
 # Installation
 
-## With HACS
+## With Marketplace (HACS)
 
-1. Add this repository as a custom repository in HACS.
+1. Add this repository as a custom repository in Marketplace (HACS).
 2. Download the integration.
 3. Restart Home Assistant
 
@@ -17,6 +42,9 @@ Copy the `mazda_cs` directory, from `custom_components` in this repository,
 and place it inside your Home Assistant Core installation's `custom_components` directory. Restart Home Assistant prior to moving on to the `Setup` section.
 
 `Note`: If installing manually, in order to be alerted about new releases, you will need to subscribe to releases from this repository.
+
+## Enable Updating to Pre-releases (betas/alphas)
+If you'd like to help with improving the integration, you can enable updating to pre-releases by clicking the three dots in the upper right on the integration page and selecting `Include Pre-releases`. Be mindful of accidentally updating to hot-fixes on lower versions, which can cause issues (skip these, a hot fix to the beta will follow).
 
 # Authentication
 
@@ -60,13 +88,13 @@ Instructions for the original Mazda OAuth Helper Chrome extension are [available
 - Start the authentication process in Home Assistant and choose **Automated sign-in (browser extension)**
 
 ## Manual Authentication
-> No extension is required, but the process is not intuitive. These steps are written for Chrome and Edge; other browsers may word the console message differently. Look for the a message containing `msauth://`.
+> No extension is required, but the process is not intuitive. These steps are written for Chrome and Edge; other browsers may word the console message differently. Look for a message containing `msauth://`.
 
 1. Start the integration (or reauthentication), select your region, and choose **Manual sign-in (copy from the browser console)**.
 2. Open the sign-in link from the form. If no sign-in page loads at all, clear any mazda.com cookies from your browser first.
 3. Complete the Mazda sign-in form and click **LOGIN**. After clicking the button, **no new page loads and the browser appears to do nothing**. That is expected.
 4. Open the browser's developer tools (`F12`, or `⌥⌘I` on a Mac) in that same tab and open the **Console** tab.
-5. Find a similar to the below (exact wording may vary by browser):
+5. Find a line similar to the one below (exact wording may vary by browser):
    ```
    Failed to launch 'msauth://com.interrait.mymazda/…?state=…&code=…' because the scheme does not have a registered handler.
    ```
@@ -91,7 +119,7 @@ Push notification events allow the integration to receive real-time updates from
 
 ## How it works
 
-When enabled, the integration registers with the andoid app's notification service via Google. Push notifications are then sent to your Home Assistant, such as:
+When enabled, the integration registers with the Android app's notification service via Google. Push notifications are then sent to your Home Assistant, such as:
 
 - A remote command (lock, unlock, start engine, etc.) success and failure
 - A door being opened or left unlocked
@@ -121,7 +149,7 @@ Optional entities are turned on or off via **Devices & Services → Mazda Connec
 
 ### Example Automations YAML
 
-Example yaml for sending Home Assistant notifications can be found in the example folder [HERE](https://github.com/fano0001/home-assistant-mazda/blob/v2.2.0-push/examples/mazda_cs_push_events.md).
+Example yaml for sending Home Assistant notifications can be found in the example folder [HERE](https://github.com/fano0001/home-assistant-mazda/blob/main/examples/mazda_cs_push_events.md).
 
 ## Known limitations
 
@@ -133,13 +161,13 @@ If two accounts are used (primary + secondary driver):
 - The **secondary driver does not** receive push notification events for actions triggered by the primary driver.
 
 # mazda_cs_remote_service_result Event Deprecation
-The previous mazda_cs_remote_service_result events are removed and have been superseded by the above mazda_cs_push events. Please [migrate automations](https://github.com/fano0001/home-assistant-mazda/blob/v2.2.0-push/examples/mazda_cs_push_events.md).
+The previous mazda_cs_remote_service_result events are removed and have been superseded by the above mazda_cs_push events. Please [migrate automations](https://github.com/fano0001/home-assistant-mazda/blob/main/examples/mazda_cs_push_events.md).
 
 # FAQ
 
 ## How often does the integration check for updates
 
-**Vehicle Status:** Every 6 minutes and when triggered by a push notification. If the integration fails to register for push notifactions, 3 minutes.
+**Vehicle Status:** Every 6 minutes and when triggered by a push notification. If the integration fails to register for push notifications, or while the push connection is down, 3 minutes.
 **Health Report Status:** Every 24 hours or when triggered by a push notification
 **Vehicle Images:** When the integration loads, if enabled. A failed fetch is retried hourly, up to 6 times.
 
@@ -153,7 +181,7 @@ The vehicle sends an update to Mazda when:
 * A few minutes after the engine is stopped/powered off (door, lock, and alert status notifications).
 * When vehicle status alerts are triggered
 
-**EVs / PHEVs:** Battery and climate imformation can be updated on demand via 'Pull to Refresh' in the official app or the 'Refresh Vehicle Status' button in this integration.
+**EVs / PHEVs:** Battery and climate information can be updated on demand via 'Pull to Refresh' in the official app or the 'Refresh Vehicle Status' button in this integration.
 
 ### Vehicle Status **does not update**
 * When the engine is on
@@ -170,3 +198,9 @@ Even if you pull to refresh in mymazda, the latest timestamp for vehicle status 
 
 ## Multiple Devices Detected
 Each MyMazda account can only be signed into one device at a time. To use the integration and the MyMazda app simultaneously, a secondary driver account can be created just for Home Assistant and provide access to the vehicle.
+
+## Why is "Tire pressure last updated" off by an hour or in the future?
+Mazda sends this time from the vehicle's clock, without a time zone, and the integration reads it in Home Assistant's time zone. If the vehicle's clock is incorrect, for example not changed for daylight saving time, the sensor is off by the same amount. Update the clock in the vehicle and the next drive's reading will be correct. A vehicle in another time zone than Home Assistant is affected the same way. Other "last updated" sensors don't use the vehicle's clock.
+
+# Translations
+The integration is available in English and German. Translation pull requests are welcome: copy [`translations/en.json`](https://github.com/fano0001/home-assistant-mazda/blob/main/custom_components/mazda_cs/translations/en.json) to `translations/<language>.json` (using Home Assistant's language code, `fr` for example), translate the values, and leave the keys and placeholders such as `{authorize_url}` unchanged. Anything left untranslated falls back to English.
