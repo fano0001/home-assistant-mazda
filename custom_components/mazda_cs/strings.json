@@ -28,6 +28,18 @@
         },
         "description": "Select your region, then you will be redirected to sign in with your Mazda account."
       },
+      "locale": {
+        "title": "Country and language",
+        "description": "Choose the same country as in the mobile app and your preferred language.",
+        "data": {
+          "country": "Country",
+          "language": "Language"
+        },
+        "data_description": {
+          "country": "Your country of residence. Your vehicle must be registered in this country.",
+          "language": "The language Mazda uses for sign-in, push notifications, messages, and logs."
+        }
+      },
       "reauth_region": {
         "title": "Authentication method changed",
         "description": "Mazda Connected Services now uses a new sign-in method. Please confirm your region below.\n\nNote: Canada (MCI) and Australia (MA) are new options that did not exist previously.",

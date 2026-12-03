@@ -247,17 +247,25 @@ def resolve_locale(
     return ResolvedLocale(locale, UI_LOCALE_ALIASES.get(iso_locale, iso_locale))
 
 
+def suggested_locale(hass: HomeAssistant, region: str) -> ResolvedLocale:
+    """Suggest a country and language from ``hass.config``, valid for the region.
+
+    Only a default for the user to confirm: the setup form pre-selects it.
+    """
+    return resolve_locale(region, hass.config.language, hass.config.country)
+
+
 def configured_locale(
     hass: HomeAssistant, region: str, data: Mapping[str, Any]
 ) -> ResolvedLocale:
     """Resolve the country and language stored in ``data`` (an entry's data).
 
-    Entries created before the choice existed store neither; they keep resolving from
-    ``hass.config`` until the user confirms a choice.
+    Entries created before the choice existed store neither; they keep the suggested
+    values until the user confirms a choice.
     """
     if data.get(CONF_COUNTRY):
         return resolve_locale(region, data.get(CONF_LANGUAGE), data[CONF_COUNTRY])
-    return resolve_locale(region, hass.config.language, hass.config.country)
+    return suggested_locale(hass, region)
 
 
 def country_options(region: str) -> dict[str, str]:

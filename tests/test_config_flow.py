@@ -193,14 +193,26 @@ def mock_setup_entry():
         yield setup
 
 
-async def _start_manual(hass: HomeAssistant, region: str = "MNAO") -> dict:
-    """Start a user flow and pick the manual sign-in from the menu."""
+async def _start_manual(
+    hass: HomeAssistant, region: str = "MNAO", locale: dict | None = None
+) -> dict:
+    """Start a user flow and pick the manual sign-in from the menu.
+
+    ``locale`` answers the country and language step Europe and Canada show;
+    without it the step's suggested defaults are accepted.
+    """
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": SOURCE_USER}
     )
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {"region": region}
     )
+    if result.get("step_id") == "locale":
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], locale or {}
+        )
+    else:
+        assert locale is None
     assert result["type"] is FlowResultType.MENU
     assert result["menu_options"] == ["auth", "auth_manual"]
     result = await hass.config_entries.flow.async_configure(
@@ -229,12 +241,97 @@ async def test_manual_paste_creates_entry(
     assert result["title"] == "Mazda (dr•••@ex•••.com)"
     assert result["result"].unique_id == _SUB
     assert result["data"]["region"] == "MNAO"
+    # A single-country region skips the locale step and stores its only pair
+    assert result["data"]["country"] == "US"
+    assert result["data"]["language"] == "en"
     # Push is on by default for a new entry
     assert result["result"].options == {"enable_push_notifications": True}
     # Same shape the OAuth callback view would have handed the flow
     external_data = mock_resolve.call_args.args[0]
     assert external_data["code"] == "auth-code"
     assert external_data["state"]["redirect_uri"] == MOBILE_REDIRECT_URI
+
+
+def _schema_defaults(result: dict) -> dict:
+    """Return ``{field: default}`` of a form's schema."""
+    return {
+        str(key): key.default() for key in result["data_schema"].schema
+    }  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("region", "suggested"),
+    [
+        # Europe asks for both, pre-selected from hass.config
+        ("MME", {"country": "AT", "language": "de"}),
+        # Canada has one country: the language only (de is not offered: en)
+        ("MCI", {"language": "en"}),
+    ],
+)
+async def test_locale_step_suggests_hass_config(
+    hass: HomeAssistant, region: str, suggested: dict
+) -> None:
+    """Europe and Canada ask for the app's country and language, pre-filled."""
+    hass.config.language = "de"
+    hass.config.country = "AT"
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"region": region}
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "locale"
+    assert _schema_defaults(result) == suggested
+
+
+@pytest.mark.parametrize(
+    ("region", "locale", "ui_locales", "country", "stored"),
+    [
+        (
+            "MME",
+            {"country": "BE", "language": "nl"},
+            "nl-BE",
+            "BE",
+            {"country": "BE", "language": "nl"},
+        ),
+        # An English speaker in Germany: Europe's canonical English, German country
+        (
+            "MME",
+            {"country": "DE", "language": "en"},
+            "en-IE",
+            "DE",
+            {"country": "DE", "language": "en"},
+        ),
+        ("MCI", {"language": "fr"}, "fr-CA", "CA", {"country": "CA", "language": "fr"}),
+    ],
+)
+async def test_locale_choice_signs_in_and_is_stored(
+    hass: HomeAssistant,
+    mock_client,
+    mock_setup_entry,
+    region: str,
+    locale: dict,
+    ui_locales: str,
+    country: str,
+    stored: dict,
+) -> None:
+    """The picked country and language reach B2C and are saved on the entry."""
+    result = await _start_manual(hass, region, locale)
+    authorize_url = result["description_placeholders"]["authorize_url"]
+    query = URL(authorize_url).query
+    assert (query["ui_locales"], query["country"]) == (ui_locales, country)
+
+    with patch(_RESOLVE_EXTERNAL_DATA, return_value=_token()):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {"callback_url": _callback_url(authorize_url, code="auth-code")},
+        )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    data = result["data"]
+    assert {key: data[key] for key in stored} == stored
 
 
 async def test_manual_reuses_authorize_url_after_error(hass: HomeAssistant) -> None:
