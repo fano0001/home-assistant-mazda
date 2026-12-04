@@ -63,6 +63,7 @@ BINARY_SENSOR_ENTITIES = [
         translation_key="rear_left_door",
         icon="mdi:car-door",
         device_class=BinarySensorDeviceClass.DOOR,
+        is_supported=lambda data: data["hasRearDoor"],
         value_fn=lambda data: data["status"]["doors"]["rearLeftDoorOpen"],
     ),
     MazdaBinarySensorEntityDescription(
@@ -70,6 +71,7 @@ BINARY_SENSOR_ENTITIES = [
         translation_key="rear_right_door",
         icon="mdi:car-door",
         device_class=BinarySensorDeviceClass.DOOR,
+        is_supported=lambda data: data["hasRearDoor"],
         value_fn=lambda data: data["status"]["doors"]["rearRightDoorOpen"],
     ),
     MazdaBinarySensorEntityDescription(
@@ -77,7 +79,6 @@ BINARY_SENSOR_ENTITIES = [
         translation_key="trunk",
         icon="mdi:car-back",
         device_class=BinarySensorDeviceClass.DOOR,
-        is_supported=lambda data: data["hasRearDoor"],
         value_fn=lambda data: data["status"]["doors"]["trunkOpen"],
     ),
     MazdaBinarySensorEntityDescription(
@@ -85,7 +86,6 @@ BINARY_SENSOR_ENTITIES = [
         translation_key="hood",
         icon="mdi:car",
         device_class=BinarySensorDeviceClass.DOOR,
-        is_supported=lambda data: data["hasBonnet"],
         value_fn=lambda data: data["status"]["doors"]["hoodOpen"],
     ),
     MazdaBinarySensorEntityDescription(

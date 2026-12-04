@@ -19,10 +19,10 @@
 | **sensor** | `soc_ecm_a_est` | 12v battery state of charge | `<= 127`, 127.5 is sent for unsupported vehicles |
 | **binary_sensor** | `driver_door` | Driver door |  |
 | **binary_sensor** | `passenger_door` | Passenger door |  |
-| **binary_sensor** | `rear_left_door` | Rear left door |  |
-| **binary_sensor** | `rear_right_door` | Rear right door |  |
-| **binary_sensor** | `trunk` | Trunk | `hasRearDoor` |
-| **binary_sensor** | `hood` | Hood | `hasBonnet` |
+| **binary_sensor** | `rear_left_door` | Rear left door | `hasRearDoor` |
+| **binary_sensor** | `rear_right_door` | Rear right door | `hasRearDoor` |
+| **binary_sensor** | `trunk` | Trunk |  |
+| **binary_sensor** | `hood` | Hood |  |
 | **binary_sensor** | `hazard_lights` | Hazard lights-on warning |  |
 | **binary_sensor** | `front_left_tire_pressure_warning` | Front left tire pressure warning |  |
 | **binary_sensor** | `front_right_tire_pressure_warning` | Front right tire pressure warning |  |

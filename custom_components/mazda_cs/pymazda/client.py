@@ -149,6 +149,23 @@ def _cabin_temperature(value):
     return value
 
 
+def _has_bonnet(vec_base_info, cv_service_info, region):
+    """Return whether the car reports its hood (bonnet) state.
+
+    Same rule as the app (SDMUserVehicleItem.supportBonnet): 1 is supported and
+    2 is not. Without either, every car has one except manual cars in North
+    America (MNAO, MCI).
+
+    Not a reliable indicator, so it gates nothing: cars sending 2 still report
+    DrStatHood correctly (issue #74). Kept for reference.
+    """
+    flag = vec_base_info.get("bonnetOpenFlg")
+    if flag in (1, 2):
+        return flag == 1
+    manual = cv_service_info.get("transmissionType") == "1"
+    return not (manual and region in ("MNAO", "MCI"))
+
+
 class Client:  # noqa: D101
     def __init__(  # noqa: D107
         self,
@@ -295,8 +312,13 @@ class Client:  # noqa: D101
                 "hasRemoteStart": current_vec_base_info.get("remoteEngineStartFlg") == 1,
                 "hasBatteryHeater": current_vec_base_info.get("batteryHeaterFlg") == 1,
                 "hasFlashLight": current_vec_base_info.get("flashLightFlg") == 1,
-                "hasBonnet": current_vec_base_info.get("bonnetOpenFlg") == 1,
-                "hasRearDoor": current_vec_base_info.get("rearDoorOpenFlg") == 1,
+                "hasBonnet": _has_bonnet(
+                    current_vec_base_info,
+                    other_veh_info.get("CVServiceInformation", {}),
+                    self._region,
+                ),
+                # 2 is a two-door, two-seat car (app: support2door2seat)
+                "hasRearDoor": current_vec_base_info.get("rearDoorOpenFlg") != 2,
             }
 
             vehicles.append(vehicle)

@@ -199,3 +199,34 @@ async def test_setup_skips_binary_sensors_unsupported_at_setup(
         await binary_sensor.async_setup_entry(hass, entry, added.extend)
 
     assert [e.entity_description.key for e in added] == ["tns_lamp"]
+
+
+@pytest.mark.parametrize(
+    ("key", "has_rear_door", "supported"),
+    [
+        ("rear_left_door", True, True),
+        ("rear_left_door", False, False),
+        ("rear_right_door", True, True),
+        ("rear_right_door", False, False),
+        # A two-door car still has a trunk; the app shows it on the 2-door outline.
+        ("trunk", True, True),
+        ("trunk", False, True),
+    ],
+)
+def test_rear_door_gate(key, has_rear_door, supported) -> None:
+    """hasRearDoor hides only the rear doors, never the trunk."""
+    description = next(
+        d for d in binary_sensor.BINARY_SENSOR_ENTITIES if d.key == key
+    )
+
+    assert description.is_supported({"hasRearDoor": has_rear_door}) is supported
+
+
+@pytest.mark.parametrize("has_bonnet", [True, False])
+def test_hood_is_always_created(has_bonnet) -> None:
+    """bonnetOpenFlg 2 cars still report the hood (issue #74), so it gates nothing."""
+    description = next(
+        d for d in binary_sensor.BINARY_SENSOR_ENTITIES if d.key == "hood"
+    )
+
+    assert description.is_supported({"hasBonnet": has_bonnet}) is True

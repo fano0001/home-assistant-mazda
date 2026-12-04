@@ -14,6 +14,7 @@ import pytest
 
 from custom_components.mazda_cs.pymazda.client import (
     Client,
+    _has_bonnet,
     _parse_occurrence_date,
     _warn_undocumented_fields,
 )
@@ -757,3 +758,27 @@ async def test_assumed_hvac_setting_saved_only_when_accepted() -> None:
     client.controller.set_hvac_setting.side_effect = None
     await client.set_hvac_setting(VEHICLE_ID, 21.0, "C", True, False)
     assert client.get_assumed_hvac_setting(VEHICLE_ID)["temperature"] == 21.0
+
+
+@pytest.mark.parametrize(
+    ("flag", "transmission", "region", "expected"),
+    [
+        # The flag decides whenever it is 1 or 2, even for a North American manual.
+        (1, "1", "MCI", True),
+        (2, "0", "MME", False),
+        (2, "0", "MNAO", False),
+        # Missing or unknown flag: only manual cars in North America lack it.
+        (None, "1", "MNAO", False),
+        (None, "1", "MCI", False),
+        (0, "1", "MCI", False),
+        (None, "1", "MME", True),
+        (None, "0", "MNAO", True),
+        (None, None, "MCI", True),
+    ],
+)
+def test_has_bonnet(flag, transmission, region, expected) -> None:
+    """Same rule as the app's SDMUserVehicleItem.supportBonnet."""
+    vec_base_info = {} if flag is None else {"bonnetOpenFlg": flag}
+    cv_service_info = {} if transmission is None else {"transmissionType": transmission}
+
+    assert _has_bonnet(vec_base_info, cv_service_info, region) is expected
