@@ -335,26 +335,44 @@ class MazdaOAuth2FlowHandler(
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Allow changing the push notification preference without re-authenticating."""
+        """Change the country, language and push setting without re-authenticating.
+
+        Country and language are offered where the region has a choice; saving
+        reloads the entry, which re-attaches and re-registers push with them.
+        """
         entry = self._get_reconfigure_entry()
+        region = entry.data[CONF_REGION]
+        has_locale = region in CHOICE_REGIONS
 
         if user_input is not None:
-            self.hass.config_entries.async_update_entry(
-                entry,
-                options={**entry.options, CONF_ENABLE_PUSH: user_input[CONF_ENABLE_PUSH]},
-            )
-            return self.async_update_reload_and_abort(entry)
-
-        return self.async_show_form(
-            step_id="reconfigure",
-            data_schema=vol.Schema(
-                {
-                    vol.Optional(
-                        CONF_ENABLE_PUSH,
-                        default=entry.options.get(CONF_ENABLE_PUSH, False),
-                    ): selector.BooleanSelector(),
+            data_updates: dict[str, Any] = {}
+            if has_locale:
+                locale = locale_from_input(region, user_input)
+                data_updates = {
+                    CONF_COUNTRY: locale.country,
+                    CONF_LANGUAGE: locale.language,
                 }
-            ),
+            return self.async_update_reload_and_abort(
+                entry,
+                data_updates=data_updates,
+                options={
+                    **entry.options,
+                    CONF_ENABLE_PUSH: user_input[CONF_ENABLE_PUSH],
+                },
+            )
+
+        fields = (
+            locale_schema(region, configured_locale(self.hass, region, entry.data))
+            if has_locale
+            else {}
+        )
+        fields[
+            vol.Optional(
+                CONF_ENABLE_PUSH, default=entry.options.get(CONF_ENABLE_PUSH, False)
+            )
+        ] = selector.BooleanSelector()
+        return self.async_show_form(
+            step_id="reconfigure", data_schema=vol.Schema(fields)
         )
 
     async def async_oauth_create_entry(self, data: dict[str, Any]) -> ConfigFlowResult:

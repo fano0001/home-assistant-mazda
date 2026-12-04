@@ -628,6 +628,84 @@ async def test_reconfigure_abort_has_a_text(
     assert await _abort_text(hass, result) == "Reconfiguration was successful"
 
 
+async def _start_reconfigure(hass: HomeAssistant, entry: MockConfigEntry) -> dict:
+    return await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id},
+    )
+
+
+@pytest.mark.parametrize(
+    ("region", "stored", "defaults"),
+    [
+        # Country and language rows come first, push last
+        (
+            "MME",
+            {"country": "AT", "language": "de"},
+            {"country": "AT", "language": "de", "enable_push_notifications": True},
+        ),
+        # An entry without a stored choice pre-selects the suggestion (en, DE)
+        (
+            "MME",
+            {},
+            {"country": "DE", "language": "en", "enable_push_notifications": True},
+        ),
+        # Canada: the language only
+        (
+            "MCI",
+            {"country": "CA", "language": "fr"},
+            {"language": "fr", "enable_push_notifications": True},
+        ),
+        # No choice in the region: push only
+        (
+            "MNAO",
+            {"country": "US", "language": "en"},
+            {"enable_push_notifications": True},
+        ),
+    ],
+)
+async def test_reconfigure_shows_locale_above_push(
+    hass: HomeAssistant, region: str, stored: dict, defaults: dict
+) -> None:
+    """Reconfigure offers the region's country and language rows above push."""
+    hass.config.language = "en"
+    hass.config.country = "DE"
+    entry = _entry(region, **stored)
+    entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(
+        entry, options={"enable_push_notifications": True}
+    )
+
+    result = await _start_reconfigure(hass, entry)
+
+    assert result["step_id"] == "reconfigure"
+    defaults_shown = _schema_defaults(result)
+    assert defaults_shown == defaults
+    assert list(defaults_shown) == list(defaults)
+
+
+async def test_reconfigure_saves_locale_and_push(
+    hass: HomeAssistant, mock_setup_entry
+) -> None:
+    """Saving stores the new country, language and push setting, then reloads."""
+    entry = _entry("MME", country="AT", language="de")
+    entry.add_to_hass(hass)
+
+    result = await _start_reconfigure(hass, entry)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {"country": "BE", "language": "fr", "enable_push_notifications": False},
+    )
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert (entry.data["country"], entry.data["language"]) == ("BE", "fr")
+    assert entry.data["token"] == TOKEN
+    assert entry.options == {"enable_push_notifications": False}
+    mock_setup_entry.assert_called()
+
+
 async def test_rejected_sign_in_abort_has_a_text(hass: HomeAssistant) -> None:
     """A sign-in error forwarded by the browser extension ends in a translated abort."""
     result = await hass.config_entries.flow.async_init(

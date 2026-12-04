@@ -55,12 +55,16 @@
         "description": "Your Mazda session has expired. Please re-authenticate."
       },
       "reconfigure": {
-        "title": "Push notification settings",
-        "description": "Update whether this integration registers for Mazda push notifications. No re-authentication required.",
+        "title": "Settings",
+        "description": "Change these settings without signing in again. Saving reloads the integration.",
         "data": {
+          "country": "[%key:component::mazda_cs::config::step::locale::data::country%]",
+          "language": "[%key:component::mazda_cs::config::step::locale::data::language%]",
           "enable_push_notifications": "Enable push notifications"
         },
         "data_description": {
+          "country": "[%key:component::mazda_cs::config::step::locale::data_description::country%]",
+          "language": "[%key:component::mazda_cs::config::step::locale::data_description::language%]",
           "enable_push_notifications": "Receive real-time push notifications from Mazda (requires FCM registration). Disable if you do not need push-based remote command confirmation."
         }
       },
