@@ -343,38 +343,45 @@ class MazdaOAuth2FlowHandler(
     ) -> ConfigFlowResult:
         """Change the country, language and push setting without re-authenticating.
 
-        Country and language are offered where the region has a choice; saving
-        reloads the entry, which re-attaches and re-registers push with them.
+        Country and language are offered where the region has a choice; elsewhere
+        saving stores the region's only pair, which also repairs an invalid stored
+        one. Saving reloads the entry, which re-attaches and re-registers push.
         """
         entry = self._get_reconfigure_entry()
         region = entry.data[CONF_REGION]
         has_locale = region in CHOICE_REGIONS
 
         if user_input is not None:
-            data_updates: dict[str, Any] = {}
-            if has_locale:
-                locale = locale_from_input(region, user_input)
-                data_updates = {
-                    CONF_COUNTRY: locale.country,
-                    CONF_LANGUAGE: locale.language,
-                }
-                # Choosing here confirms the locale a migration asked about.
-                # Chore:remove confirm-locale repair in June 2027 or later.
-                async_delete_confirm_locale_issue(self.hass, entry.entry_id)
+            locale = (
+                locale_from_input(region, user_input)
+                if has_locale
+                # The suggestion is the region's only pair.
+                else suggested_locale(self.hass, region)
+            )
+            # Choosing here confirms the locale a migration asked about.
+            # Chore:remove confirm-locale repair in June 2027 or later.
+            async_delete_confirm_locale_issue(self.hass, entry.entry_id)
             return self.async_update_reload_and_abort(
                 entry,
-                data_updates=data_updates,
+                data_updates={
+                    CONF_COUNTRY: locale.country,
+                    CONF_LANGUAGE: locale.language,
+                },
                 options={
                     **entry.options,
                     CONF_ENABLE_PUSH: user_input[CONF_ENABLE_PUSH],
                 },
             )
 
-        fields = (
-            locale_schema(region, configured_locale(region, entry.data))
-            if has_locale
-            else {}
-        )
+        fields: dict[vol.Marker, Any] = {}
+        if has_locale:
+            try:
+                current = configured_locale(region, entry.data)
+            except (KeyError, ValueError):
+                # Setup fails on an invalid stored pair and points here to fix it,
+                # so offer the suggestion rather than failing too.
+                current = suggested_locale(self.hass, region)
+            fields = locale_schema(region, current)
         fields[
             vol.Optional(
                 CONF_ENABLE_PUSH, default=entry.options.get(CONF_ENABLE_PUSH, False)

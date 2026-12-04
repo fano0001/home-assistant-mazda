@@ -692,6 +692,42 @@ async def test_reconfigure_shows_locale_above_push(
     assert list(defaults_shown) == list(defaults)
 
 
+async def test_reconfigure_offers_the_suggestion_for_an_invalid_stored_locale(
+    hass: HomeAssistant,
+) -> None:
+    """Setup sends an invalid stored pair here, so the form opens on the suggestion."""
+    hass.config.language = "de"
+    hass.config.country = "AT"
+    entry = _entry("MME", country="US", language="en")
+    entry.add_to_hass(hass)
+
+    result = await _start_reconfigure(hass, entry)
+
+    assert result["step_id"] == "reconfigure"
+    assert _schema_defaults(result) == {
+        "country": "AT",
+        "language": "de",
+        "enable_push_notifications": False,
+    }
+
+
+async def test_reconfigure_repairs_a_single_country_region(
+    hass: HomeAssistant, mock_setup_entry
+) -> None:
+    """Outside Europe and Canada, saving stores the region's only pair."""
+    entry = _entry("MNAO", country="US", language="de")
+    entry.add_to_hass(hass)
+
+    result = await _start_reconfigure(hass, entry)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"enable_push_notifications": True}
+    )
+    await hass.async_block_till_done()
+
+    assert result["reason"] == "reconfigure_successful"
+    assert (entry.data["country"], entry.data["language"]) == ("US", "en")
+
+
 async def test_reconfigure_saves_locale_and_push(
     hass: HomeAssistant, mock_setup_entry
 ) -> None:

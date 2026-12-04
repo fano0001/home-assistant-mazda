@@ -200,13 +200,9 @@ class ResolvedLocale:
     @property
     def country(self) -> str:
         """ISO country — authorize ``country`` and ``default_international_phone_code``,
-        and the attach body's ``country``."""
+        and the attach body's ``country``; lower-cased by ``Connection`` into the API
+        ``region`` header."""
         return self.locale.split("-")[1]
-
-    @property
-    def region_header(self) -> str:
-        """API ``region`` header — the app sends the selected country, lower-cased."""
-        return self.country.lower()
 
     @property
     def language(self) -> str:

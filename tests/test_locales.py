@@ -217,15 +217,23 @@ def test_option_labels_follow_the_app():
 )
 def test_region_header_is_the_selected_country(region, language, country, header):
     """The app sends the selected country, lower-cased, as the ``region`` header."""
-    assert resolve_locale(region, language, country).region_header == header
+    locale = resolve_locale(region, language, country).locale
+    conn = Connection(
+        "test-sub", region, AsyncMock(), websession=AsyncMock(), locale=locale
+    )
+
+    assert conn.region_header == header
 
 
 @pytest.mark.parametrize("region", ["MNAO", "MCI", "MJO", "MA"])
 def test_region_header_matches_current_non_eu_value(region):
     """Outside Europe the selected country equals the static fallback header."""
-    resolved = suggested_locale(_hass(None, None), region)
+    locale = suggested_locale(_hass(None, None), region).locale
+    conn = Connection(
+        "test-sub", region, AsyncMock(), websession=AsyncMock(), locale=locale
+    )
 
-    assert resolved.region_header == REGION_CONFIG[region]["region_header"]
+    assert conn.region_header == REGION_CONFIG[region]["region_header"]
 
 
 # --- Where the chosen locale is sent -------------------------------------------------

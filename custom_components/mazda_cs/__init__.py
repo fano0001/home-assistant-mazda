@@ -19,6 +19,7 @@ from homeassistant.const import CONF_COUNTRY, CONF_LANGUAGE, CONF_REGION, Platfo
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
+    ConfigEntryError,
     ConfigEntryNotReady,
     HomeAssistantError,
 )
@@ -312,7 +313,18 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
 async def async_setup_entry(hass: HomeAssistant, entry: MazdaConfigEntry) -> bool:
     """Set up Mazda Connected Services from a config entry."""
     region = entry.data[CONF_REGION]
-    locale = configured_locale(region, entry.data)
+    try:
+        locale = configured_locale(region, entry.data)
+    except (KeyError, ValueError) as err:
+        # Only an edited entry, or a later release dropping a pair from the app's
+        # table, gets here: the flows and the migration store valid pairs.
+        # Reconfigure stores a valid pair in every region.
+        msg = (
+            f"Stored country {entry.data.get(CONF_COUNTRY)!r} and language "
+            f"{entry.data.get(CONF_LANGUAGE)!r} are not offered in region {region}; "
+            "choose them again under Reconfigure"
+        )
+        raise ConfigEntryError(msg) from err
 
     # Build the implementation from *this* entry's region rather than reading it
     # back out of the OAuth registry: ``impl.domain`` is always DOMAIN, so the

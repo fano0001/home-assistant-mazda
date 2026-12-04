@@ -341,6 +341,34 @@ async def test_setup_entry_without_token_triggers_reauth(
     assert any(flow["context"]["source"] == "reauth" for flow in flows)
 
 
+@pytest.mark.parametrize(
+    ("region", "stored"),
+    [
+        ("MME", {CONF_COUNTRY: "US", CONF_LANGUAGE: "en"}),
+        ("MCI", {CONF_LANGUAGE: "fr"}),
+        ("MNAO", {CONF_COUNTRY: "US", CONF_LANGUAGE: "de"}),
+    ],
+)
+async def test_setup_entry_with_invalid_stored_locale_says_how_to_fix(
+    hass: HomeAssistant, region: str, stored: dict
+) -> None:
+    """An invalid or missing stored pair fails setup with a fix, not a traceback."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=2,
+        minor_version=6,
+        data={CONF_REGION: region, "token": MOCK_TOKEN, **stored},
+    )
+    entry.add_to_hass(hass)
+
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert "Reconfigure" in entry.reason
+    assert not hass.config_entries.flow.async_progress()
+
+
 # A representative vehicle dict as produced by the coordinator (client.get_vehicles).
 VEHICLE = {
     "id": 12345,
