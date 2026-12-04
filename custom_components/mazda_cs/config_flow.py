@@ -28,6 +28,7 @@ from .const import (
 from .locales import (
     CHOICE_REGIONS,
     ResolvedLocale,
+    async_delete_confirm_locale_issue,
     configured_locale,
     country_options,
     language_options,
@@ -131,7 +132,7 @@ class MazdaOAuth2FlowHandler(
     """
 
     VERSION = 2
-    MINOR_VERSION = 5
+    MINOR_VERSION = 6
 
     DOMAIN = DOMAIN
 
@@ -352,6 +353,9 @@ class MazdaOAuth2FlowHandler(
                     CONF_COUNTRY: locale.country,
                     CONF_LANGUAGE: locale.language,
                 }
+                # Choosing here confirms the locale a migration asked about.
+                # Chore:remove confirm-locale repair in June 2027 or later.
+                async_delete_confirm_locale_issue(self.hass, entry.entry_id)
             return self.async_update_reload_and_abort(
                 entry,
                 data_updates=data_updates,

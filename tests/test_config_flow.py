@@ -50,7 +50,7 @@ def _entry(region: str, **extra_data: str) -> MockConfigEntry:
         unique_id=f"sub-{region}",
         data=data,
         version=2,
-        minor_version=5,
+        minor_version=6,
     )
 
 

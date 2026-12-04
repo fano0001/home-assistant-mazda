@@ -108,6 +108,27 @@
       }
     }
   },
+  "issues": {
+    "confirm_locale": {
+      "title": "Confirm the country and language of {title}",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "[%key:component::mazda_cs::config::step::locale::title%]",
+            "description": "**{title}** now sends Mazda the country and language selected in the MyMazda app. They were set from Home Assistant's settings to **{country}** and **{language}**.\n\nConfirm they match your vehicle and the country set in your MyMazda app.",
+            "data": {
+              "country": "[%key:component::mazda_cs::config::step::locale::data::country%]",
+              "language": "[%key:component::mazda_cs::config::step::locale::data::language%]"
+            },
+            "data_description": {
+              "country": "[%key:component::mazda_cs::config::step::locale::data_description::country%]",
+              "language": "[%key:component::mazda_cs::config::step::locale::data_description::language%]"
+            }
+          }
+        }
+      }
+    }
+  },
   "entity": {
     "binary_sensor": {
       "driver_door": {

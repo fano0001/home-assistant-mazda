@@ -108,6 +108,27 @@
             }
         }
     },
+    "issues": {
+        "confirm_locale": {
+            "title": "Confirm the country and language of {title}",
+            "fix_flow": {
+                "step": {
+                    "confirm": {
+                        "title": "Country and language",
+                        "description": "**{title}** now sends Mazda the country and language selected in the MyMazda app. They were set from Home Assistant's settings to **{country}** and **{language}**.\n\nConfirm they match your vehicle and the country set in your MyMazda app.",
+                        "data": {
+                            "country": "Country",
+                            "language": "Language"
+                        },
+                        "data_description": {
+                            "country": "Your country of residence. Your vehicle must be registered in this country.",
+                            "language": "The language Mazda uses for sign-in, push notifications, messages, and logs."
+                        }
+                    }
+                }
+            }
+        }
+    },
     "entity": {
         "binary_sensor": {
             "driver_door": {

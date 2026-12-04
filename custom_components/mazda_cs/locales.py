@@ -30,10 +30,19 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from homeassistant.const import CONF_COUNTRY, CONF_LANGUAGE
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import CONF_COUNTRY, CONF_LANGUAGE, CONF_REGION
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import issue_registry as ir
 
+from .const import DOMAIN
 from .pymazda.connection import REGION_CONFIG
+
+# Repairs issue asking an entry created before the choice existed to confirm the
+# country and language stored for it.
+# Chore:remove confirm-locale repair in June 2027 or later:
+# this constant and the confirm-locale helpers below; see repairs.py for the plan.
+ISSUE_CONFIRM_LOCALE = "confirm_locale"
 
 # MME markets and their display names, in the app's order, from
 # assets/appdata/getCountryAndLocale.json (identical in MyMazda 9.5.0 and 10.1.0).
@@ -288,3 +297,46 @@ def language_options(region: str, country: str | None = None) -> dict[str, str]:
         return {language: LANGUAGE_NAMES[language] for language in MCI_LANGUAGES}
     language = resolve_locale(region).language
     return {language: LANGUAGE_NAMES[language]}
+
+
+def locale_placeholders(region: str, locale: ResolvedLocale) -> dict[str, str]:
+    """Display names of a locale's country and language, as the app shows them."""
+    return {
+        CONF_COUNTRY: country_options(region)[locale.country],
+        CONF_LANGUAGE: language_options(region, locale.country)[locale.language],
+    }
+
+
+def confirm_locale_issue_id(entry_id: str) -> str:
+    """Issue id of an entry's confirm-locale repair."""
+    return f"{ISSUE_CONFIRM_LOCALE}_{entry_id}"
+
+
+def async_create_confirm_locale_issue(
+    hass: HomeAssistant, entry: ConfigEntry, locale: ResolvedLocale
+) -> None:
+    """Ask the user to confirm the country and language stored for ``entry``.
+
+    Persistent: it is raised once, by the migration, and must survive restarts
+    until the user confirms a choice.
+    """
+    region = entry.data[CONF_REGION]
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        confirm_locale_issue_id(entry.entry_id),
+        data={"entry_id": entry.entry_id},
+        is_fixable=True,
+        is_persistent=True,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key=ISSUE_CONFIRM_LOCALE,
+        translation_placeholders={
+            "title": entry.title,
+            **locale_placeholders(region, locale),
+        },
+    )
+
+
+def async_delete_confirm_locale_issue(hass: HomeAssistant, entry_id: str) -> None:
+    """Resolve an entry's confirm-locale repair, if raised."""
+    ir.async_delete_issue(hass, DOMAIN, confirm_locale_issue_id(entry_id))

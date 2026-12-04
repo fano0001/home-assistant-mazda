@@ -12,9 +12,10 @@ import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.const import CONF_REGION
+from homeassistant.const import CONF_COUNTRY, CONF_LANGUAGE, CONF_REGION
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.setup import async_setup_component
 import pytest
@@ -68,10 +69,14 @@ async def test_migrate_entry_v1_to_v2(hass: HomeAssistant) -> None:
     assert await async_migrate_entry(hass, entry) is True
 
     # Region is preserved; the stale credentials are dropped so async_setup_entry
-    # (no "token" key) will raise ConfigEntryAuthFailed and trigger reauth.
+    # (no "token" key) will raise ConfigEntryAuthFailed and trigger reauth. The
+    # suggested country and language are stored, but no repair is raised: the
+    # reauth asks for them.
     assert entry.version == 2
-    assert entry.minor_version == 5
-    assert entry.data == {CONF_REGION: "MME"}
+    assert entry.minor_version == 6
+    assert set(entry.data) == {CONF_REGION, CONF_COUNTRY, CONF_LANGUAGE}
+    assert entry.data[CONF_REGION] == "MME"
+    assert not ir.async_get(hass).issues
 
 
 async def test_v1_upgrade_keeps_push_choice_and_masks_title(
@@ -96,7 +101,7 @@ async def test_v1_upgrade_keeps_push_choice_and_masks_title(
     )
     assert await async_migrate_entry(hass, entry) is True
 
-    assert entry.minor_version == 5
+    assert entry.minor_version == 6
     assert entry.options[CONF_ENABLE_PUSH] is True
 
 
@@ -115,7 +120,7 @@ async def test_migrate_entry_v2_1_reaches_current_version(
 
     assert await async_migrate_entry(hass, entry) is True
 
-    assert entry.minor_version == 5
+    assert entry.minor_version == 6
     # It predates push, so push stays off.
     assert not entry.options.get(CONF_ENABLE_PUSH, False)
 
@@ -135,7 +140,7 @@ async def test_migrate_entry_v2_2_to_v2_3_drops_enable_windows(
 
     assert await async_migrate_entry(hass, entry) is True
 
-    assert entry.minor_version == 5
+    assert entry.minor_version == 6
     assert "enable_windows" not in entry.options
     # Unrelated options survive the migration.
     assert entry.options[CONF_ENABLE_PUSH] is True
@@ -161,7 +166,7 @@ async def test_migrate_entry_v2_3_to_v2_4_removes_dev_sensors_switch(
 
     assert await async_migrate_entry(hass, entry) is True
 
-    assert entry.minor_version == 5
+    assert entry.minor_version == 6
     assert ent_reg.async_get(dev_switch.entity_id) is None
     assert ent_reg.async_get(charging.entity_id) is not None
     assert entry.options[CONF_ENABLE_DEV_SENSORS] is True
@@ -196,7 +201,7 @@ async def test_migrate_entry_v2_4_to_v2_5_masks_email_title(
 
     assert await async_migrate_entry(hass, entry) is True
 
-    assert entry.minor_version == 5
+    assert entry.minor_version == 6
     assert entry.title == expected
     assert entry.options == {CONF_ENABLE_PUSH: True}
 
@@ -206,8 +211,13 @@ async def test_migrate_entry_current_version_is_noop(hass: HomeAssistant) -> Non
     entry = MockConfigEntry(
         domain=DOMAIN,
         version=2,
-        minor_version=5,
-        data={CONF_REGION: "MNAO", "token": MOCK_TOKEN},
+        minor_version=6,
+        data={
+            CONF_REGION: "MNAO",
+            CONF_COUNTRY: "US",
+            CONF_LANGUAGE: "en",
+            "token": MOCK_TOKEN,
+        },
         options={CONF_ENABLE_PUSH: True},
     )
     entry.add_to_hass(hass)
@@ -215,8 +225,99 @@ async def test_migrate_entry_current_version_is_noop(hass: HomeAssistant) -> Non
     assert await async_migrate_entry(hass, entry) is True
 
     assert entry.version == 2
-    assert entry.minor_version == 5
+    assert entry.minor_version == 6
     assert entry.options[CONF_ENABLE_PUSH] is True
+
+
+@pytest.mark.parametrize(
+    ("region", "stored", "placeholders"),
+    [
+        # Europe and Canada store the suggestion and ask the user to confirm it
+        (
+            "MME",
+            {CONF_COUNTRY: "AT", CONF_LANGUAGE: "de"},
+            {"country": "Österreich", "language": "Deutsch"},
+        ),
+        (
+            "MCI",
+            {CONF_COUNTRY: "CA", CONF_LANGUAGE: "en"},
+            {"country": "Canada", "language": "English"},
+        ),
+        # A single-country region just stores its pair
+        ("MNAO", {CONF_COUNTRY: "US", CONF_LANGUAGE: "en"}, None),
+    ],
+)
+async def test_migrate_entry_v2_5_to_v2_6_stores_locale(
+    hass: HomeAssistant, region: str, stored: dict, placeholders: dict | None
+) -> None:
+    """The suggested country and language are stored; choice regions get a repair."""
+    hass.config.language = "de"
+    hass.config.country = "AT"
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Mazda (dr•••@ex•••.com)",
+        version=2,
+        minor_version=5,
+        data={CONF_REGION: region, "token": MOCK_TOKEN},
+    )
+    entry.add_to_hass(hass)
+
+    assert await async_migrate_entry(hass, entry) is True
+
+    assert entry.minor_version == 6
+    assert {key: entry.data[key] for key in stored} == stored
+    assert entry.data["token"] == MOCK_TOKEN
+    issue = ir.async_get(hass).async_get_issue(
+        DOMAIN, f"confirm_locale_{entry.entry_id}"
+    )
+    if placeholders is None:
+        assert issue is None
+        return
+    assert issue.is_fixable
+    assert issue.is_persistent
+    assert issue.data == {"entry_id": entry.entry_id}
+    assert issue.translation_placeholders == {
+        "title": "Mazda (dr•••@ex•••.com)",
+        **placeholders,
+    }
+
+
+async def test_migrate_entry_keeps_a_stored_locale(hass: HomeAssistant) -> None:
+    """An entry that already stores a choice keeps it and raises no repair."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=2,
+        minor_version=5,
+        data={
+            CONF_REGION: "MME",
+            CONF_COUNTRY: "BE",
+            CONF_LANGUAGE: "nl",
+            "token": MOCK_TOKEN,
+        },
+    )
+    entry.add_to_hass(hass)
+
+    assert await async_migrate_entry(hass, entry) is True
+
+    assert (entry.data[CONF_COUNTRY], entry.data[CONF_LANGUAGE]) == ("BE", "nl")
+    assert not ir.async_get(hass).issues
+
+
+async def test_remove_entry_resolves_locale_repair(hass: HomeAssistant) -> None:
+    """Deleting the entry removes its open confirm-locale repair."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=2,
+        minor_version=5,
+        data={CONF_REGION: "MME", "token": MOCK_TOKEN},
+    )
+    entry.add_to_hass(hass)
+    await async_migrate_entry(hass, entry)
+    assert ir.async_get(hass).issues
+
+    await async_remove_entry(hass, entry)
+
+    assert not ir.async_get(hass).issues
 
 
 async def test_setup_entry_without_token_triggers_reauth(

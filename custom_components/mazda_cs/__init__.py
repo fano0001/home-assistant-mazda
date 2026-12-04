@@ -15,7 +15,7 @@ import voluptuous as vol
 
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_REGION, Platform
+from homeassistant.const import CONF_COUNTRY, CONF_LANGUAGE, CONF_REGION, Platform
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
@@ -47,7 +47,13 @@ from .const import (
 )
 from .fcm_listener import MazdaFcmListener
 from .pymazda.push._conductor import conductor_device_id_from_user_sub
-from .locales import configured_locale
+from .locales import (
+    CHOICE_REGIONS,
+    async_create_confirm_locale_issue,
+    async_delete_confirm_locale_issue,
+    configured_locale,
+    suggested_locale,
+)
 from .oauth import MazdaOAuth2Implementation
 from .pymazda.client import Client as MazdaAPI
 from .pymazda.connection import mask_email, tail
@@ -696,6 +702,24 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             title = f"Mazda ({masked})"
         hass.config_entries.async_update_entry(entry, title=title, minor_version=5)
 
+    if entry.version == 2 and entry.minor_version < 6:
+        # minor_version 6: store the MyMazda country and language, which every
+        # request now sends. Entries made before the choice existed get the
+        # suggestion from hass.config; where the region offers a choice, a repair
+        # asks the user to confirm it. A v1 entry is asked by its reauth instead.
+        # Chore:remove confirm-locale repair in June 2027 or later:
+        # only the issue call below goes (see repairs.py); storing the suggestion
+        # stays.
+        data = dict(entry.data)
+        if not data.get(CONF_COUNTRY):
+            region = data[CONF_REGION]
+            locale = suggested_locale(hass, region)
+            data[CONF_COUNTRY] = locale.country
+            data[CONF_LANGUAGE] = locale.language
+            if region in CHOICE_REGIONS and data.get("token"):
+                async_create_confirm_locale_issue(hass, entry, locale)
+        hass.config_entries.async_update_entry(entry, data=data, minor_version=6)
+
     return True
 
 
@@ -734,11 +758,16 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     Installation; credentials from the plain GCM register3 fallback (no fid)
     send a GCM unregister instead.  Both are best-effort.  Skipped if the
     entry has no FCM credentials (push never enabled or never set up).
+
+    Also resolves the entry's confirm-locale repair, if still open
+    (Chore:remove confirm-locale repair in June 2027 or later).
     """
     from .pymazda.push._register import (  # noqa: PLC0415
         fis_delete_installation,
         gcm_unregister,
     )
+
+    async_delete_confirm_locale_issue(hass, entry.entry_id)
 
     creds = entry.data.get(CONF_FCM_CREDENTIALS) or {}
     fid = creds.get("fid")
