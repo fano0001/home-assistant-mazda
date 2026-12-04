@@ -69,7 +69,7 @@ class ConfirmLocaleRepairFlow(RepairsFlow):
                 self.hass.config_entries.async_schedule_reload(entry.entry_id)
             return self.async_create_entry(data={})
 
-        current = configured_locale(self.hass, region, entry.data)
+        current = configured_locale(region, entry.data)
         return self.async_show_form(
             step_id="confirm",
             data_schema=vol.Schema(locale_schema(region, current)),

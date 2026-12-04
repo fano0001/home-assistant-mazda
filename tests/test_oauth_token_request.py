@@ -19,6 +19,7 @@ from custom_components.mazda_cs.oauth import (
     MSAL_CLIENT_PARAMS,
     MazdaOAuth2Implementation,
 )
+from custom_components.mazda_cs.locales import resolve_locale
 from custom_components.mazda_cs.pymazda.const import USER_AGENT_DALVIK
 
 TOKEN = {"access_token": "a2", "refresh_token": "r2", "expires_in": 7200}
@@ -60,7 +61,7 @@ async def b2c(socket_enabled: None) -> AsyncGenerator[FakeB2C]:
 
 
 def _impl(hass: HomeAssistant, b2c: FakeB2C) -> MazdaOAuth2Implementation:
-    impl = MazdaOAuth2Implementation(hass, "MME")
+    impl = MazdaOAuth2Implementation(hass, "MME", resolve_locale("MME", "en", "IE"))
     impl.token_url = b2c.url
     return impl
 

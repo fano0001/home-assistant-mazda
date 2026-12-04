@@ -9,6 +9,7 @@ import aiohttp
 import pytest
 from homeassistant.core import HomeAssistant
 
+from custom_components.mazda_cs.locales import suggested_locale
 from custom_components.mazda_cs.oauth import MazdaOAuth2Implementation
 from custom_components.mazda_cs.pymazda import const
 from custom_components.mazda_cs.pymazda.connection import SIGN_PACKAGE_ID, Connection
@@ -42,7 +43,8 @@ def test_sign_package_id() -> None:
 @pytest.mark.parametrize("region", ["MNAO", "MCI", "MME", "MJO", "MA"])
 async def test_authorize_parameters(hass: HomeAssistant, region: str) -> None:
     """The sign-in URL carries the MSAL values."""
-    data = MazdaOAuth2Implementation(hass, region).extra_authorize_data
+    locale = suggested_locale(hass, region)
+    data = MazdaOAuth2Implementation(hass, region, locale).extra_authorize_data
     assert {key: data[key] for key in MSAL_PARAMS} == MSAL_PARAMS
 
 

@@ -18,10 +18,10 @@ table and they are *not* interchangeable:
 
 The app asks for country and language on first launch, and the vehicle's VIN has to
 come from the selected country of residence. Regions offering a choice (Europe and
-Canada) therefore ask the user, using the options below. ``hass.config`` only seeds
-the suggested defaults. Whatever the input, the resolver falls back to the region
-default in ``REGION_CONFIG`` whenever it does not yield a combination Mazda actually
-offers.
+Canada) therefore ask the user, using the options below, and every entry stores the
+pair. ``resolve_locale`` looks a stored or picked pair up in the app's table;
+``suggested_locale`` is the only reader of ``hass.config``, for the setup form's
+default and the migration's seed.
 """
 
 from __future__ import annotations
@@ -91,7 +91,6 @@ MME_COUNTRY_NAMES = {
     "SE": "Sverige",
     "GB": "United Kingdom",
 }
-MME_COUNTRIES = frozenset(MME_COUNTRY_NAMES)
 
 # Display names of the single-country regions, from the same table.
 SINGLE_COUNTRY_NAMES = {
@@ -216,78 +215,22 @@ class ResolvedLocale:
         return self.locale.split("-")[0]
 
 
-def _language_subtag(language: str | None) -> str | None:
-    """Return the first subtag of a language code ("pt-BR" -> "pt")."""
-    return language.split("-")[0].lower() if language else None
-
-
-def resolve_locale(
-    region: str,
-    language: str | None = None,
-    country: str | None = None,
-) -> ResolvedLocale:
-    """Resolve the locale for a region, falling back to the region default.
-
-    ``language`` and ``country`` are the user's choice, or ``hass.config`` values when
-    suggesting defaults; any language tag resolves by its first subtag.
-    """
-    default = REGION_CONFIG[region]["locale"]
-    language = _language_subtag(language)
-
-    if region == "MME":
-        if language not in MME_ISO_LOCALES:
-            language = default.split("-")[0]
-        country = (country or "").upper()
-        if country not in MME_COUNTRIES:
-            # No usable country: fall back to the canonical market for the language
-            # (it -> IT, fr -> FR) rather than defaulting to IE.
-            country = MME_ISO_LOCALES[language].split("-")[1]
-        locale = f"{language}-{country}"
-        iso_locale = MME_ISO_OVERRIDES.get(
-            (language, country), MME_ISO_LOCALES[language]
-        )
-    elif region == "MCI" and language == "fr":
-        # Canada's only departure from the en-CA default; locale == isoLocale there.
-        locale = iso_locale = "fr-CA"
-    else:
-        # MNAO / MJO / MA each offer a single country with a single language.
-        locale = iso_locale = default
-
-    return ResolvedLocale(locale, UI_LOCALE_ALIASES.get(iso_locale, iso_locale))
-
-
-def suggested_locale(hass: HomeAssistant, region: str) -> ResolvedLocale:
-    """Suggest a country and language from ``hass.config``, valid for the region.
-
-    Only a default for the user to confirm: the setup form pre-selects it.
-    """
-    return resolve_locale(region, hass.config.language, hass.config.country)
-
-
-def configured_locale(
-    hass: HomeAssistant, region: str, data: Mapping[str, Any]
-) -> ResolvedLocale:
-    """Resolve the country and language stored in ``data`` (an entry's data).
-
-    Entries created before the choice existed store neither; they keep the suggested
-    values until the user confirms a choice.
-    """
-    if data.get(CONF_COUNTRY):
-        return resolve_locale(region, data.get(CONF_LANGUAGE), data[CONF_COUNTRY])
-    return suggested_locale(hass, region)
+def _region_default(region: str) -> tuple[str, str]:
+    """Return a region's ``(language, country)`` from its REGION_CONFIG locale."""
+    language, country = REGION_CONFIG[region]["locale"].split("-")
+    return language, country
 
 
 def country_options(region: str) -> dict[str, str]:
     """Return ``{country code: display name}`` for a region, in the app's order."""
     if region == "MME":
         return dict(MME_COUNTRY_NAMES)
-    return {resolve_locale(region).country: SINGLE_COUNTRY_NAMES[region]}
+    return {_region_default(region)[1]: SINGLE_COUNTRY_NAMES[region]}
 
 
 def language_options(region: str, country: str | None = None) -> dict[str, str]:
     """Return ``{language subtag: display name}`` offered in a region's country."""
     if region == "MME":
-        country = (country or "").upper()
         return {
             language: LANGUAGE_NAME_OVERRIDES.get((language, country), name)
             for language, name in LANGUAGE_NAMES.items()
@@ -295,8 +238,62 @@ def language_options(region: str, country: str | None = None) -> dict[str, str]:
         }
     if region == "MCI":
         return {language: LANGUAGE_NAMES[language] for language in MCI_LANGUAGES}
-    language = resolve_locale(region).language
+    language = _region_default(region)[0]
     return {language: LANGUAGE_NAMES[language]}
+
+
+def resolve_locale(region: str, language: str, country: str) -> ResolvedLocale:
+    """Look up a country and language the region offers in the app's table.
+
+    Takes the picker's values only; anything else raises ``ValueError``.
+    """
+    if country not in country_options(region) or language not in language_options(
+        region
+    ):
+        msg = f"{region} does not offer language {language!r} in country {country!r}"
+        raise ValueError(msg)
+
+    locale = f"{language}-{country}"
+    if region == "MME":
+        iso_locale = MME_ISO_OVERRIDES.get(
+            (language, country), MME_ISO_LOCALES[language]
+        )
+    else:
+        # Every other region's isoLocale equals its locale (en-CA, fr-CA, ja-JP...).
+        iso_locale = locale
+    return ResolvedLocale(locale, UI_LOCALE_ALIASES.get(iso_locale, iso_locale))
+
+
+def suggested_locale(hass: HomeAssistant, region: str) -> ResolvedLocale:
+    """Suggest a pair the region offers, from ``hass.config``.
+
+    The only reader of ``hass.config``: the setup form's default and the
+    minor_version 6 migration's seed. HA's language tag counts by its first
+    subtag ("pt-BR" -> pt); a language the region does not offer falls back to the
+    region default, and a country it does not serve to the language's canonical
+    market in Europe (it -> IT, rather than IE) or the region's only country.
+    """
+    default_language, default_country = _region_default(region)
+    language = (hass.config.language or "").split("-")[0].lower()
+    if language not in language_options(region):
+        language = default_language
+    country = (hass.config.country or "").upper()
+    if country not in country_options(region):
+        country = (
+            MME_ISO_LOCALES[language].split("-")[1]
+            if region == "MME"
+            else default_country
+        )
+    return resolve_locale(region, language, country)
+
+
+def configured_locale(region: str, data: Mapping[str, Any]) -> ResolvedLocale:
+    """Resolve the country and language stored in an entry's ``data``.
+
+    Every entry stores them: new ones from the setup form, older ones from the
+    minor_version 6 migration.
+    """
+    return resolve_locale(region, data[CONF_LANGUAGE], data[CONF_COUNTRY])
 
 
 def locale_placeholders(region: str, locale: ResolvedLocale) -> dict[str, str]:

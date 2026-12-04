@@ -90,10 +90,12 @@ def locale_schema(region: str, current: ResolvedLocale) -> dict[vol.Marker, Any]
 
 
 def locale_from_input(region: str, user_input: Mapping[str, Any]) -> ResolvedLocale:
-    """Resolve the country and language picked in a ``locale_schema`` form."""
-    return resolve_locale(
-        region, user_input[CONF_LANGUAGE], user_input.get(CONF_COUNTRY)
-    )
+    """Resolve the country and language picked in a ``locale_schema`` form.
+
+    A region with a single country has no country field: it is that country.
+    """
+    country = user_input.get(CONF_COUNTRY) or next(iter(country_options(region)))
+    return resolve_locale(region, user_input[CONF_LANGUAGE], country)
 
 
 STEP_AUTH_MANUAL_SCHEMA = vol.Schema(
@@ -182,7 +184,8 @@ class MazdaOAuth2FlowHandler(
         country and language, so the step passes straight through.
         """
         if self._region not in CHOICE_REGIONS:
-            self._locale = resolve_locale(self._region)
+            # The suggestion is the region's only pair.
+            self._locale = suggested_locale(self.hass, self._region)
             return await self.async_step_pick_implementation()
 
         if user_input is not None:
@@ -212,11 +215,13 @@ class MazdaOAuth2FlowHandler(
     def _flow_locale(self) -> ResolvedLocale:
         """Return the country and language this flow signs in with.
 
-        Set by the locale step; a reauth that skips it keeps the entry's choice.
+        Set by the locale step; a reauth that skips it (reauth_confirm) keeps the
+        entry's stored choice.
         """
         if self._locale is None:
-            data = self._get_reauth_entry().data if self.source == SOURCE_REAUTH else {}
-            self._locale = configured_locale(self.hass, self._region, data)
+            self._locale = configured_locale(
+                self._region, self._get_reauth_entry().data
+            )
         return self._locale
 
     async def async_step_pick_method(
@@ -366,7 +371,7 @@ class MazdaOAuth2FlowHandler(
             )
 
         fields = (
-            locale_schema(region, configured_locale(self.hass, region, entry.data))
+            locale_schema(region, configured_locale(region, entry.data))
             if has_locale
             else {}
         )

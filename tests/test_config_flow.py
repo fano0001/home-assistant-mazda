@@ -24,7 +24,9 @@ from custom_components.mazda_cs.const import (
     OAUTH2_AUTH,
     OAUTH2_HOSTS,
 )
+from custom_components.mazda_cs.locales import resolve_locale
 from custom_components.mazda_cs.oauth import MazdaOAuth2Implementation
+from custom_components.mazda_cs.pymazda.connection import REGION_CONFIG
 from custom_components.mazda_cs.pymazda.exceptions import (
     MazdaConnectionException,
     MazdaTermsNotAcceptedException,
@@ -39,9 +41,13 @@ TOKEN = {
 
 
 def _entry(region: str, **extra_data: str) -> MockConfigEntry:
+    """A current entry; it stores the region's default country and language."""
+    language, country = REGION_CONFIG[region]["locale"].split("-")
     data = {
         "auth_implementation": DOMAIN,
         "region": region,
+        "country": country,
+        "language": language,
         "token": dict(TOKEN),
         **extra_data,
     }
@@ -91,8 +97,8 @@ async def test_reauth_authorizes_against_entry_region(
     [
         # The entry's chosen country and language win over hass.config.
         ({"country": "AT", "language": "de"}, "de-AT", "AT"),
-        # An entry without a choice keeps inferring from hass.config (en, DE).
-        ({}, "en-IE", "DE"),
+        # hass.config (en, DE) is never consulted once a choice is stored.
+        ({"country": "IE", "language": "en"}, "en-IE", "IE"),
     ],
 )
 async def test_reauth_signs_in_with_entry_locale(
@@ -127,7 +133,9 @@ async def test_setup_ignores_other_entry_implementation(hass: HomeAssistant) -> 
 
     # An MNAO entry loaded afterwards leaves its implementation in the registry.
     config_entry_oauth2_flow.async_register_implementation(
-        hass, DOMAIN, MazdaOAuth2Implementation(hass, "MNAO")
+        hass,
+        DOMAIN,
+        MazdaOAuth2Implementation(hass, "MNAO", resolve_locale("MNAO", "en", "US")),
     )
 
     session = AsyncMock()
@@ -399,9 +407,15 @@ async def test_reauth_manual_paste(hass: HomeAssistant, mock_setup_entry) -> Non
     entry = MockConfigEntry(
         domain=DOMAIN,
         unique_id=_SUB,
-        data={"auth_implementation": DOMAIN, "region": "MME", "token": dict(TOKEN)},
+        data={
+            "auth_implementation": DOMAIN,
+            "region": "MME",
+            "country": "IE",
+            "language": "en",
+            "token": dict(TOKEN),
+        },
         version=2,
-        minor_version=5,
+        minor_version=6,
     )
     entry.add_to_hass(hass)
 
@@ -643,12 +657,6 @@ async def _start_reconfigure(hass: HomeAssistant, entry: MockConfigEntry) -> dic
             "MME",
             {"country": "AT", "language": "de"},
             {"country": "AT", "language": "de", "enable_push_notifications": True},
-        ),
-        # An entry without a stored choice pre-selects the suggestion (en, DE)
-        (
-            "MME",
-            {},
-            {"country": "DE", "language": "en", "enable_push_notifications": True},
         ),
         # Canada: the language only
         (

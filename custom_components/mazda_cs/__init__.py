@@ -312,7 +312,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
 async def async_setup_entry(hass: HomeAssistant, entry: MazdaConfigEntry) -> bool:
     """Set up Mazda Connected Services from a config entry."""
     region = entry.data[CONF_REGION]
-    locale = configured_locale(hass, region, entry.data)
+    locale = configured_locale(region, entry.data)
 
     # Build the implementation from *this* entry's region rather than reading it
     # back out of the OAuth registry: ``impl.domain`` is always DOMAIN, so the

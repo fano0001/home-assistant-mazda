@@ -184,7 +184,7 @@ class MazdaFcmListener:
             tail(effective_partner1_id),
             tail(self._conductor_device_id),
         )
-        resolved = configured_locale(self._hass, self._region, self._entry.data)
+        resolved = configured_locale(self._region, self._entry.data)
         await self._client.register_with_conductor(
             self._region,
             language=resolved.language,
