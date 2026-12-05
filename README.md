@@ -165,6 +165,9 @@ The previous mazda_cs_remote_service_result events are removed and have been sup
 
 # FAQ
 
+## Which features does my vehicle support?
+Features depend on the model, year, region, and Connected Services plan. See the [feature table](https://github.com/fano0001/home-assistant-mazda/blob/main/examples/mazda_connected_services_features.md).
+
 ## How often does the integration check for updates
 
 **Vehicle Status:** Every 6 minutes and when triggered by a push notification. If the integration fails to register for push notifications, or while the push connection is down, 3 minutes.
