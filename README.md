@@ -66,7 +66,7 @@ The new extension does the same job as the original Mazda OAuth Helper, but is g
       - Install [OAuth Assist for HA](https://addons.mozilla.org/en-US/firefox/addon/oauth-assist-for-ha/) from Firefox Add-Ons.
 2. In a new tab, click the extension's icon to open its popup
 3. Select `Manage providers...`
-4. Download and import the [mazda_ha-oauth-assist.json](https://github.com/fano0001/home-assistant-mazda/blob/main/browser-extensions/mazda_ha-oauth-assist.json) provider profile
+4. Download and import the [mazda_ha-oauth-assist.json](https://github.com/fano0001/home-assistant-mazda/releases/latest/download/mazda_ha-oauth-assist.json) provider profile
 5. Enable the Mazda provider profile
 6. Start the authentication process in Home Assistant and choose **Automated sign-in (browser extension)**
 
