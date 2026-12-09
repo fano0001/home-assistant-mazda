@@ -28,13 +28,20 @@ def _frame_position(frame, *, signed):
     flags applied (LatitudeFlag 1 = south, LongitudeFlag 0 = west), while
     alertInfos (``signed``) is used as sent.
 
-    None when the frame has no coordinates. ``acquired_at`` is the parsed
-    AcquisitionDatetime (UTC), or None if absent or malformed.
+    None when the frame has no coordinates, or out-of-range ones: Mazda sends
+    999.999999 for both when the car has no GPS fix. ``acquired_at`` is the
+    parsed AcquisitionDatetime (UTC), or None if absent or malformed.
     """
     info = frame.get("PositionInfo") or {}
     latitude = info.get("Latitude")
     longitude = info.get("Longitude")
     if latitude is None or longitude is None:
+        return None
+    if abs(latitude) > 90 or abs(longitude) > 180:
+        _LOGGER.debug(
+            "%s PositionInfo has no fix (coordinates out of range)",
+            "alertInfos" if signed else "remoteInfos",
+        )
         return None
     if not signed:
         latitude = latitude * (-1 if info.get("LatitudeFlag") == 1 else 1)
