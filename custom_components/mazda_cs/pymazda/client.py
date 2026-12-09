@@ -3,7 +3,7 @@ import datetime
 import json
 import logging
 
-from .connection import tail
+from .connection import REGION_CONFIG, tail
 from .controller import Controller
 from .exceptions import MazdaConfigException
 
@@ -28,13 +28,20 @@ def _frame_position(frame, *, signed):
     flags applied (LatitudeFlag 1 = south, LongitudeFlag 0 = west), while
     alertInfos (``signed``) is used as sent.
 
-    None when the frame has no coordinates. ``acquired_at`` is the parsed
-    AcquisitionDatetime (UTC), or None if absent or malformed.
+    None when the frame has no coordinates, or out-of-range ones: Mazda sends
+    999.999999 for both when the car has no GPS fix. ``acquired_at`` is the
+    parsed AcquisitionDatetime (UTC), or None if absent or malformed.
     """
     info = frame.get("PositionInfo") or {}
     latitude = info.get("Latitude")
     longitude = info.get("Longitude")
     if latitude is None or longitude is None:
+        return None
+    if abs(latitude) > 90 or abs(longitude) > 180:
+        _LOGGER.debug(
+            "%s PositionInfo has no fix (coordinates out of range)",
+            "alertInfos" if signed else "remoteInfos",
+        )
         return None
     if not signed:
         latitude = latitude * (-1 if info.get("LatitudeFlag") == 1 else 1)
@@ -167,14 +174,19 @@ def _has_bonnet(vec_base_info, cv_service_info, region):
 
 
 class Client:  # noqa: D101
-    def __init__(  # noqa: D107
+    def __init__(
         self,
         user_sub,
         region,
         access_token_provider,
         websession=None,
         use_cached_vehicle_list=False,
+        locale=None,
+        iso_locale=None,
     ):
+        """``locale`` is the selected ``<language>-<COUNTRY>`` (API headers, attach
+        ``country``); ``iso_locale`` the market's tag for it (attach ``locale``). Both
+        default to the region's REGION_CONFIG locale."""
         if user_sub is None or len(user_sub) == 0:
             raise MazdaConfigException(
                 "Invalid or missing user identity (JWT sub claim)"
@@ -186,8 +198,11 @@ class Client:  # noqa: D101
             access_token_provider,
             session_refresh_provider=self.attach,
             websession=websession,
+            locale=locale,
         )
         self._region = region
+        self._locale = locale or REGION_CONFIG[region]["locale"]
+        self._iso_locale = iso_locale or self._locale
         self._use_cached_vehicle_list = use_cached_vehicle_list
         self._cached_vehicle_list = None
         self._cached_state = {}
@@ -198,15 +213,6 @@ class Client:  # noqa: D101
             int, int
         ] = {}  # vehicle_id → CarFinderParameter (0/1/2)
 
-    # Per-region locale and country code for the attach call, unsure if these are necessary
-    _REGION_ATTACH_PARAMS = {
-        "MNAO": ("en-US", "US"),
-        "MCI": ("en-CA", "CA"),
-        "MME": ("en-GB", "GB"),
-        "MJO": ("ja-JP", "JP"),
-        "MA": ("en-AU", "AU"),
-    }
-
     async def attach(self, fcm_token=None):  # noqa: D102
         """Register device session. Call once after authentication before other API calls.
 
@@ -216,8 +222,11 @@ class Client:  # noqa: D101
         """
         if fcm_token:
             self._fcm_token = fcm_token
-        locale, country = self._REGION_ATTACH_PARAMS.get(self._region, ("en-US", "US"))
-        response = await self.controller.attach(locale, country, fcm_token=self._fcm_token)
+        # The app sends the selected market's isoLocale and the selected country.
+        country = self._locale.split("-")[1]
+        response = await self.controller.attach(
+            self._iso_locale, country, fcm_token=self._fcm_token
+        )
         if response and response.get("data"):
             session_id = response["data"].get("userinfo", {}).get("sessionId")
             if session_id:

@@ -26,7 +26,7 @@ from .const import (
     OAUTH2_POLICY,
     PHONE_NUMBER_LENGTHS,
 )
-from .locales import resolve_locale
+from .locales import ResolvedLocale
 from .pymazda.const import (
     ANDROID_SDK,
     APP_PACKAGE_ID,
@@ -65,9 +65,18 @@ def _build_oauth2_url(region: str, endpoint: str) -> str:
 class MazdaOAuth2Implementation(LocalOAuth2ImplementationWithPkce):
     """Mazda OAuth2 implementation using Azure AD B2C with PKCE."""
 
-    def __init__(self, hass: HomeAssistant, region: str) -> None:
-        """Initialize the Mazda OAuth2 implementation."""
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        region: str,
+        locale: ResolvedLocale,
+    ) -> None:
+        """Initialize the Mazda OAuth2 implementation.
+
+        ``locale`` is the country and language the authorize request sends.
+        """
         self._region = region
+        self._locale = locale
         super().__init__(
             hass,
             domain=DOMAIN,
@@ -90,11 +99,7 @@ class MazdaOAuth2Implementation(LocalOAuth2ImplementationWithPkce):
     @property
     def extra_authorize_data(self) -> dict:
         """Extra data for the authorize request."""
-        locale = resolve_locale(
-            self._region,
-            self.hass.config.language,
-            self.hass.config.country,
-        )
+        locale = self._locale
         phone_min, phone_max = PHONE_NUMBER_LENGTHS[self._region]
         data = {
             "scope": " ".join(OAUTH2_AUTH[self._region]["scopes"]),

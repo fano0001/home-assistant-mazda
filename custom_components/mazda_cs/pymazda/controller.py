@@ -14,6 +14,7 @@ class Controller:  # noqa: D101
         access_token_provider,
         session_refresh_provider=None,
         websession=None,
+        locale=None,
     ):  # noqa: D107
         self.region = region
         self.connection = Connection(
@@ -22,6 +23,7 @@ class Controller:  # noqa: D101
             access_token_provider,
             session_refresh_provider,
             websession,
+            locale=locale,
         )
         # Kintaro client for legacyAPIEndpoints prefixes (junction/, content/, ...).
         # Shares the token provider and HTTP session; never attaches.
@@ -32,6 +34,7 @@ class Controller:  # noqa: D101
             None,
             self.connection._session,
             legacy=True,
+            locale=locale,
         )
 
     async def attach(self, locale="en-US", country="US", fcm_token=None):  # noqa: D102

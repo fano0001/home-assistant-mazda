@@ -28,6 +28,18 @@
                 },
                 "description": "Select your region, then you will be redirected to sign in with your Mazda account."
             },
+            "locale": {
+                "title": "Country and language",
+                "description": "Choose the same country as in the mobile app and your preferred language.",
+                "data": {
+                    "country": "Country",
+                    "language": "Language"
+                },
+                "data_description": {
+                    "country": "Your country of residence. Your vehicle must be registered in this country.",
+                    "language": "The language Mazda uses for sign-in, push notifications, messages, and logs."
+                }
+            },
             "reauth_region": {
                 "title": "Authentication method changed",
                 "description": "Mazda Connected Services now uses a new sign-in method. Please confirm your region below.\n\nNote: Canada (MCI) and Australia (MA) are new options that did not exist previously.",
@@ -43,12 +55,16 @@
                 "description": "Your Mazda session has expired. Please re-authenticate."
             },
             "reconfigure": {
-                "title": "Push notification settings",
-                "description": "Update whether this integration registers for Mazda push notifications. No re-authentication required.",
+                "title": "Settings",
+                "description": "Change these settings without signing in again. Saving reloads the integration.",
                 "data": {
+                    "country": "Country",
+                    "language": "Language",
                     "enable_push_notifications": "Enable push notifications"
                 },
                 "data_description": {
+                    "country": "Your country of residence. Your vehicle must be registered in this country.",
+                    "language": "The language Mazda uses for sign-in, push notifications, messages, and logs.",
                     "enable_push_notifications": "Receive real-time push notifications from Mazda (requires FCM registration). Disable if you do not need push-based remote command confirmation."
                 }
             },
@@ -92,22 +108,31 @@
             }
         }
     },
+    "issues": {
+        "confirm_locale": {
+            "title": "Confirm the country and language of {title}",
+            "fix_flow": {
+                "step": {
+                    "confirm": {
+                        "title": "Country and language",
+                        "description": "**{title}** sends Mazda a country and language, like the MyMazda app. Previously these values were inferred from Home Assistant and set to **{country}** and **{language}**.\n\nConfirm they match the country selected in your MyMazda app and where your vehicle is registered, or update to the correct values below.",
+                        "data": {
+                            "country": "Country",
+                            "language": "Language"
+                        },
+                        "data_description": {
+                            "country": "Your country of residence. Your vehicle must be registered in this country.",
+                            "language": "The language Mazda uses for sign-in, push notifications, messages, and logs."
+                        }
+                    }
+                }
+            }
+        }
+    },
     "entity": {
         "binary_sensor": {
             "driver_door": {
                 "name": "Driver door"
-            },
-            "ev_plugged_in": {
-                "name": "Plugged in"
-            },
-            "ev_battery_heater_on": {
-                "name": "Battery heater"
-            },
-            "ev_battery_heater_auto": {
-                "name": "Battery heater auto"
-            },
-            "hood": {
-                "name": "Hood"
             },
             "passenger_door": {
                 "name": "Passenger door"
@@ -121,8 +146,20 @@
             "trunk": {
                 "name": "Trunk"
             },
+            "hood": {
+                "name": "Hood"
+            },
             "fuel_lid": {
                 "name": "Fuel lid"
+            },
+            "ev_plugged_in": {
+                "name": "Plugged in"
+            },
+            "ev_battery_heater_on": {
+                "name": "Battery heater"
+            },
+            "ev_battery_heater_auto": {
+                "name": "Battery heater auto"
             },
             "front_left_tire_pressure_warning": {
                 "name": "Front left tire pressure warning"
@@ -174,23 +211,23 @@
             }
         },
         "button": {
-            "refresh_vehicle_status": {
-                "name": "Refresh status"
-            },
             "start_engine": {
                 "name": "Start engine"
             },
             "stop_engine": {
                 "name": "Stop engine"
             },
-            "turn_off_hazard_lights": {
-                "name": "Turn off hazard lights"
-            },
             "turn_on_hazard_lights": {
                 "name": "Turn on hazard lights"
             },
+            "turn_off_hazard_lights": {
+                "name": "Turn off hazard lights"
+            },
             "flash_lights": {
                 "name": "Flash lights"
+            },
+            "refresh_vehicle_status": {
+                "name": "Refresh status"
             }
         },
         "climate": {
@@ -227,30 +264,6 @@
             }
         },
         "sensor": {
-            "ev_charge_level": {
-                "name": "Charge level"
-            },
-            "ev_remaining_charging_time": {
-                "name": "Remaining charging time (AC)"
-            },
-            "ev_quick_charge_time": {
-                "name": "Remaining quick charge time"
-            },
-            "ev_remaining_range": {
-                "name": "Remaining range"
-            },
-            "ev_remaining_range_bev": {
-                "name": "Remaining range BEV"
-            },
-            "front_left_tire_pressure": {
-                "name": "Front left tire pressure"
-            },
-            "front_right_tire_pressure": {
-                "name": "Front right tire pressure"
-            },
-            "fuel_distance_remaining": {
-                "name": "Fuel distance remaining"
-            },
             "vehicle_status_timestamp": {
                 "name": "Vehicle status last updated"
             },
@@ -260,8 +273,17 @@
             "fuel_remaining_percentage": {
                 "name": "Fuel remaining percentage"
             },
+            "fuel_distance_remaining": {
+                "name": "Fuel distance remaining"
+            },
             "odometer": {
                 "name": "Odometer"
+            },
+            "front_left_tire_pressure": {
+                "name": "Front left tire pressure"
+            },
+            "front_right_tire_pressure": {
+                "name": "Front right tire pressure"
             },
             "rear_left_tire_pressure": {
                 "name": "Rear left tire pressure"
@@ -271,6 +293,21 @@
             },
             "tire_pressure_timestamp": {
                 "name": "Tire pressure last updated"
+            },
+            "ev_charge_level": {
+                "name": "Charge level"
+            },
+            "ev_remaining_range": {
+                "name": "Remaining range"
+            },
+            "ev_remaining_charging_time": {
+                "name": "Remaining charging time (AC)"
+            },
+            "ev_quick_charge_time": {
+                "name": "Remaining quick charge time"
+            },
+            "ev_remaining_range_bev": {
+                "name": "Remaining range BEV"
             },
             "drive1_drive_time": {
                 "name": "Drive 1 drive time"
@@ -344,26 +381,26 @@
     },
     "services": {
         "send_poi": {
+            "name": "Send POI",
             "description": "Sends a GPS location to the vehicle's navigation system as a POI (Point of Interest). Requires a navigation SD card installed in the vehicle.",
             "fields": {
                 "device_id": {
-                    "description": "The vehicle to send the GPS location to.",
-                    "name": "Vehicle"
+                    "name": "Vehicle",
+                    "description": "The vehicle to send the GPS location to."
                 },
                 "latitude": {
-                    "description": "The latitude of the location to send.",
-                    "name": "Latitude"
+                    "name": "Latitude",
+                    "description": "The latitude of the location to send."
                 },
                 "longitude": {
-                    "description": "The longitude of the location to send.",
-                    "name": "Longitude"
+                    "name": "Longitude",
+                    "description": "The longitude of the location to send."
                 },
                 "poi_name": {
-                    "description": "A friendly name for the location.",
-                    "name": "POI name"
+                    "name": "POI name",
+                    "description": "A friendly name for the location."
                 }
-            },
-            "name": "Send POI"
+            }
         }
     }
 }

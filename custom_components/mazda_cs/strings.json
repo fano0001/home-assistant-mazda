@@ -28,6 +28,18 @@
         },
         "description": "Select your region, then you will be redirected to sign in with your Mazda account."
       },
+      "locale": {
+        "title": "Country and language",
+        "description": "Choose the same country as in the mobile app and your preferred language.",
+        "data": {
+          "country": "Country",
+          "language": "Language"
+        },
+        "data_description": {
+          "country": "Your country of residence. Your vehicle must be registered in this country.",
+          "language": "The language Mazda uses for sign-in, push notifications, messages, and logs."
+        }
+      },
       "reauth_region": {
         "title": "Authentication method changed",
         "description": "Mazda Connected Services now uses a new sign-in method. Please confirm your region below.\n\nNote: Canada (MCI) and Australia (MA) are new options that did not exist previously.",
@@ -43,12 +55,16 @@
         "description": "Your Mazda session has expired. Please re-authenticate."
       },
       "reconfigure": {
-        "title": "Push notification settings",
-        "description": "Update whether this integration registers for Mazda push notifications. No re-authentication required.",
+        "title": "Settings",
+        "description": "Change these settings without signing in again. Saving reloads the integration.",
         "data": {
+          "country": "[%key:component::mazda_cs::config::step::locale::data::country%]",
+          "language": "[%key:component::mazda_cs::config::step::locale::data::language%]",
           "enable_push_notifications": "Enable push notifications"
         },
         "data_description": {
+          "country": "[%key:component::mazda_cs::config::step::locale::data_description::country%]",
+          "language": "[%key:component::mazda_cs::config::step::locale::data_description::language%]",
           "enable_push_notifications": "Receive real-time push notifications from Mazda (requires FCM registration). Disable if you do not need push-based remote command confirmation."
         }
       },
@@ -66,7 +82,7 @@
       },
       "auth_manual": {
         "title": "Sign in to Mazda",
-        "description": "Mobile app sign-in ends by handing off to the official app with a url that desktop browsers cannot open. Follow the instructions below and copy the callback address from a browser's developer console instead.\n\n1. [Open the Mazda sign-in]({authorize_url}). If no sign-in page loads at all, you must clear any mazda.com cookies from your browser first.\n2. Complete the Mazda sign-in form and click LOGIN. After clicking the button, **no new page loads and the browser appears to do nothing**. That is expected.\n3. Open the browser's developer tools (Chrome or Edge: F12, or ⌥⌘I on a Mac) and open the **Console** tab.\n4. Find a line containing `Failed to launch 'msauth://com.interrait.mymazda/...'` or similar, logged because the browser cannot open `msauth://` addresses.\n5. Right-click the `msauth://` address, select **Copy link address**, and paste it below.\n\nKeep this window open until you submit. The address is a one-time sign-in credential, do not include it in issue reports or screenshots.",
+        "description": "Mobile app sign-in ends by handing off to the official app with a url that desktop browsers cannot open. Follow the instructions below and copy the callback address from a browser's developer console instead.\n\n1. [Open the Mazda sign-in]({authorize_url}). If no sign-in page loads at all, you must clear any mazda.com cookies from your browser first.\n2. Complete the Mazda sign-in form and click LOGIN. After clicking the button, **no new page loads and the browser appears to do nothing**. That is expected.\n3. Open the browser's developer tools (Chrome or Edge: F12, or ⌥⌘I on a Mac) and open the **Console** tab.\n4. Find a line containing `Failed to launch 'msauth://com.interrait.mymazda/...'` or similar, logged because the browser cannot open `msauth://` addresses.\n5. Right-click the `msauth://` address, select **Copy link address**, and paste it below.\n\nKeep this window open until you submit. The address is a one-time sign-in credential, so do not include it in issue reports or screenshots.",
         "data": {
           "callback_url": "Callback URL"
         },
@@ -88,6 +104,27 @@
         "data_description": {
           "enable_vehicle_images": "Adds a Vehicle image entity and a select to choose between available vehicle images displayed in the MyMazda app.",
           "enable_dev_sensors": "Adds experimental sensors that read raw, undocumented vehicle status fields. Intended for development and troubleshooting. All development sensors are prefixed with 'δ |'."
+        }
+      }
+    }
+  },
+  "issues": {
+    "confirm_locale": {
+      "title": "Confirm the country and language of {title}",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "[%key:component::mazda_cs::config::step::locale::title%]",
+            "description": "**{title}** sends Mazda a country and language, like the MyMazda app. Previously these values were inferred from Home Assistant and set to **{country}** and **{language}**.\n\nConfirm they match the country selected in your MyMazda app and where your vehicle is registered, or update to the correct values below.",
+            "data": {
+              "country": "[%key:component::mazda_cs::config::step::locale::data::country%]",
+              "language": "[%key:component::mazda_cs::config::step::locale::data::language%]"
+            },
+            "data_description": {
+              "country": "[%key:component::mazda_cs::config::step::locale::data_description::country%]",
+              "language": "[%key:component::mazda_cs::config::step::locale::data_description::language%]"
+            }
+          }
         }
       }
     }

@@ -13,7 +13,7 @@ from homeassistant.config_entries import (
     ConfigFlowResult,
     OptionsFlow,
 )
-from homeassistant.const import CONF_REGION
+from homeassistant.const import CONF_COUNTRY, CONF_LANGUAGE, CONF_REGION
 from homeassistant.core import callback
 from homeassistant.helpers import aiohttp_client, config_entry_oauth2_flow, selector
 from yarl import URL
@@ -24,6 +24,16 @@ from .const import (
     CONF_ENABLE_VEHICLE_IMAGES,
     DOMAIN,
     MAZDA_REGIONS,
+)
+from .locales import (
+    CHOICE_REGIONS,
+    ResolvedLocale,
+    async_delete_confirm_locale_issue,
+    configured_locale,
+    country_options,
+    language_options,
+    resolve_locale,
+    suggested_locale,
 )
 from .oauth import MazdaOAuth2Implementation
 from .pymazda.client import Client as MazdaAPI
@@ -47,6 +57,46 @@ CONF_CALLBACK_URL = "callback_url"
 ERROR_AUTHORIZE_REJECTED = "authorize_rejected"
 ERROR_INVALID_CALLBACK_URL = "invalid_callback_url"
 ERROR_STATE_MISMATCH = "state_mismatch"
+
+
+def _dropdown(options: dict[str, str]) -> selector.SelectSelector:
+    """A dropdown of ``{value: label}``; labels are the app's own display names."""
+    return selector.SelectSelector(
+        selector.SelectSelectorConfig(
+            options=[
+                selector.SelectOptionDict(value=value, label=label)
+                for value, label in options.items()
+            ],
+            mode=selector.SelectSelectorMode.DROPDOWN,
+        )
+    )
+
+
+def locale_schema(region: str, current: ResolvedLocale) -> dict[vol.Marker, Any]:
+    """Country and language fields for a region, defaulting to ``current``.
+
+    A region with a single country (Canada) asks for the language only.
+    """
+    fields: dict[vol.Marker, Any] = {}
+    countries = country_options(region)
+    if len(countries) > 1:
+        fields[vol.Required(CONF_COUNTRY, default=current.country)] = _dropdown(
+            countries
+        )
+    fields[vol.Required(CONF_LANGUAGE, default=current.language)] = _dropdown(
+        language_options(region)
+    )
+    return fields
+
+
+def locale_from_input(region: str, user_input: Mapping[str, Any]) -> ResolvedLocale:
+    """Resolve the country and language picked in a ``locale_schema`` form.
+
+    A region with a single country has no country field: it is that country.
+    """
+    country = user_input.get(CONF_COUNTRY) or next(iter(country_options(region)))
+    return resolve_locale(region, user_input[CONF_LANGUAGE], country)
+
 
 STEP_AUTH_MANUAL_SCHEMA = vol.Schema(
     {
@@ -84,7 +134,7 @@ class MazdaOAuth2FlowHandler(
     """
 
     VERSION = 2
-    MINOR_VERSION = 5
+    MINOR_VERSION = 6
 
     DOMAIN = DOMAIN
 
@@ -92,6 +142,7 @@ class MazdaOAuth2FlowHandler(
         """Initialize the Mazda config flow."""
         super().__init__()
         self._region: str | None = None
+        self._locale: ResolvedLocale | None = None
         self._enable_push: bool = True
         self._authorize_url: str | None = None
         self._expected_state: str | None = None
@@ -113,7 +164,7 @@ class MazdaOAuth2FlowHandler(
         """Handle the region selection step."""
         if user_input is not None:
             self._region = user_input[CONF_REGION]
-            return await self.async_step_pick_implementation()
+            return await self.async_step_locale()
 
         return self.async_show_form(
             step_id="user",
@@ -121,6 +172,30 @@ class MazdaOAuth2FlowHandler(
                 {
                     vol.Required(CONF_REGION): vol.In(MAZDA_REGIONS),
                 }
+            ),
+        )
+
+    async def async_step_locale(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Ask for the country and language selected in the MyMazda app.
+
+        Only Europe and Canada offer a choice; every other region has a single
+        country and language, so the step passes straight through.
+        """
+        if self._region not in CHOICE_REGIONS:
+            # The suggestion is the region's only pair.
+            self._locale = suggested_locale(self.hass, self._region)
+            return await self.async_step_pick_implementation()
+
+        if user_input is not None:
+            self._locale = locale_from_input(self._region, user_input)
+            return await self.async_step_pick_implementation()
+
+        return self.async_show_form(
+            step_id="locale",
+            data_schema=vol.Schema(
+                locale_schema(self._region, suggested_locale(self.hass, self._region))
             ),
         )
 
@@ -132,8 +207,22 @@ class MazdaOAuth2FlowHandler(
         # that the token exchange must send, so replacing it after an authorize
         # URL was issued would fail the exchange with invalid_grant.
         if self.flow_impl is None:
-            self.flow_impl = MazdaOAuth2Implementation(self.hass, self._region)
+            self.flow_impl = MazdaOAuth2Implementation(
+                self.hass, self._region, self._flow_locale()
+            )
         return await self.async_step_pick_method()
+
+    def _flow_locale(self) -> ResolvedLocale:
+        """Return the country and language this flow signs in with.
+
+        Set by the locale step; a reauth that skips it (reauth_confirm) keeps the
+        entry's stored choice.
+        """
+        if self._locale is None:
+            self._locale = configured_locale(
+                self._region, self._get_reauth_entry().data
+            )
+        return self._locale
 
     async def async_step_pick_method(
         self, _: dict[str, Any] | None = None
@@ -224,7 +313,7 @@ class MazdaOAuth2FlowHandler(
         """Handle region confirmation during v1→v2 migration reauth."""
         if user_input is not None:
             self._region = user_input[CONF_REGION]
-            return await self.async_step_pick_implementation()
+            return await self.async_step_locale()
 
         reauth_entry = self._get_reauth_entry()
         return self.async_show_form(
@@ -252,26 +341,54 @@ class MazdaOAuth2FlowHandler(
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Allow changing the push notification preference without re-authenticating."""
+        """Change the country, language and push setting without re-authenticating.
+
+        Country and language are offered where the region has a choice; elsewhere
+        saving stores the region's only pair, which also repairs an invalid stored
+        one. Saving reloads the entry, which re-attaches and re-registers push.
+        """
         entry = self._get_reconfigure_entry()
+        region = entry.data[CONF_REGION]
+        has_locale = region in CHOICE_REGIONS
 
         if user_input is not None:
-            self.hass.config_entries.async_update_entry(
-                entry,
-                options={**entry.options, CONF_ENABLE_PUSH: user_input[CONF_ENABLE_PUSH]},
+            locale = (
+                locale_from_input(region, user_input)
+                if has_locale
+                # The suggestion is the region's only pair.
+                else suggested_locale(self.hass, region)
             )
-            return self.async_update_reload_and_abort(entry)
+            # Choosing here confirms the locale a migration asked about.
+            # Chore:remove confirm-locale repair in June 2027 or later.
+            async_delete_confirm_locale_issue(self.hass, entry.entry_id)
+            return self.async_update_reload_and_abort(
+                entry,
+                data_updates={
+                    CONF_COUNTRY: locale.country,
+                    CONF_LANGUAGE: locale.language,
+                },
+                options={
+                    **entry.options,
+                    CONF_ENABLE_PUSH: user_input[CONF_ENABLE_PUSH],
+                },
+            )
 
+        fields: dict[vol.Marker, Any] = {}
+        if has_locale:
+            try:
+                current = configured_locale(region, entry.data)
+            except (KeyError, ValueError):
+                # Setup fails on an invalid stored pair and points here to fix it,
+                # so offer the suggestion rather than failing too.
+                current = suggested_locale(self.hass, region)
+            fields = locale_schema(region, current)
+        fields[
+            vol.Optional(
+                CONF_ENABLE_PUSH, default=entry.options.get(CONF_ENABLE_PUSH, False)
+            )
+        ] = selector.BooleanSelector()
         return self.async_show_form(
-            step_id="reconfigure",
-            data_schema=vol.Schema(
-                {
-                    vol.Optional(
-                        CONF_ENABLE_PUSH,
-                        default=entry.options.get(CONF_ENABLE_PUSH, False),
-                    ): selector.BooleanSelector(),
-                }
-            ),
+            step_id="reconfigure", data_schema=vol.Schema(fields)
         )
 
     async def async_oauth_create_entry(self, data: dict[str, Any]) -> ConfigFlowResult:
@@ -291,8 +408,11 @@ class MazdaOAuth2FlowHandler(
 
         await self.async_set_unique_id(user_id)
 
-        # Store the region alongside the OAuth data
+        # Store the region, country and language alongside the OAuth data
+        locale = self._flow_locale()
         data[CONF_REGION] = self._region
+        data[CONF_COUNTRY] = locale.country
+        data[CONF_LANGUAGE] = locale.language
 
         if self.source == SOURCE_REAUTH:
             reauth_entry = self._get_reauth_entry()
@@ -322,6 +442,8 @@ class MazdaOAuth2FlowHandler(
             self._region,
             _token_provider,
             websession=aiohttp_client.async_get_clientsession(self.hass),
+            locale=locale.locale,
+            iso_locale=locale.ui_locale,
         )
 
         # If getUserInfo fails, abort instead of creating an entry that only

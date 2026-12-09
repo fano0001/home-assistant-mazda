@@ -1,0 +1,27 @@
+name: Release assets
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # The release event checks out the release's tag, so the attached
+      # profile is the one shipped with that release.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Attach the OAuth Assist provider profile
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        # --clobber so a re-run replaces the asset instead of failing.
+        run: >-
+          gh release upload "$TAG"
+          browser-extensions/mazda_ha-oauth-assist.json
+          --clobber

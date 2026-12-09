@@ -24,7 +24,9 @@ from custom_components.mazda_cs.const import (
     OAUTH2_AUTH,
     OAUTH2_HOSTS,
 )
+from custom_components.mazda_cs.locales import resolve_locale
 from custom_components.mazda_cs.oauth import MazdaOAuth2Implementation
+from custom_components.mazda_cs.pymazda.connection import REGION_CONFIG
 from custom_components.mazda_cs.pymazda.exceptions import (
     MazdaConnectionException,
     MazdaTermsNotAcceptedException,
@@ -38,14 +40,23 @@ TOKEN = {
 }
 
 
-def _entry(region: str) -> MockConfigEntry:
-    data = {"auth_implementation": DOMAIN, "region": region, "token": dict(TOKEN)}
+def _entry(region: str, **extra_data: str) -> MockConfigEntry:
+    """A current entry; it stores the region's default country and language."""
+    language, country = REGION_CONFIG[region]["locale"].split("-")
+    data = {
+        "auth_implementation": DOMAIN,
+        "region": region,
+        "country": country,
+        "language": language,
+        "token": dict(TOKEN),
+        **extra_data,
+    }
     return MockConfigEntry(
         domain=DOMAIN,
         unique_id=f"sub-{region}",
         data=data,
         version=2,
-        minor_version=5,
+        minor_version=6,
     )
 
 
@@ -81,6 +92,35 @@ async def test_reauth_authorizes_against_entry_region(
     assert OAUTH2_AUTH[region]["client_id"] in url
 
 
+@pytest.mark.parametrize(
+    ("stored", "ui_locales", "country"),
+    [
+        # The entry's chosen country and language win over hass.config.
+        ({"country": "AT", "language": "de"}, "de-AT", "AT"),
+        # hass.config (en, DE) is never consulted once a choice is stored.
+        ({"country": "IE", "language": "en"}, "en-IE", "IE"),
+    ],
+)
+async def test_reauth_signs_in_with_entry_locale(
+    hass: HomeAssistant, stored: dict, ui_locales: str, country: str
+) -> None:
+    """Reauth sends the entry's stored country and language to B2C."""
+    hass.config.language = "en"
+    hass.config.country = "DE"
+    entry = _entry("MME", **stored)
+    entry.add_to_hass(hass)
+
+    result = await _start_reauth(hass, entry)
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "auth"}
+    )
+
+    query = URL(result["url"]).query
+    assert query["ui_locales"] == ui_locales
+    assert query["country"] == country
+
+
 async def test_setup_ignores_other_entry_implementation(hass: HomeAssistant) -> None:
     """An entry authenticates against its own region's B2C tenant.
 
@@ -93,7 +133,9 @@ async def test_setup_ignores_other_entry_implementation(hass: HomeAssistant) -> 
 
     # An MNAO entry loaded afterwards leaves its implementation in the registry.
     config_entry_oauth2_flow.async_register_implementation(
-        hass, DOMAIN, MazdaOAuth2Implementation(hass, "MNAO")
+        hass,
+        DOMAIN,
+        MazdaOAuth2Implementation(hass, "MNAO", resolve_locale("MNAO", "en", "US")),
     )
 
     session = AsyncMock()
@@ -159,14 +201,26 @@ def mock_setup_entry():
         yield setup
 
 
-async def _start_manual(hass: HomeAssistant, region: str = "MNAO") -> dict:
-    """Start a user flow and pick the manual sign-in from the menu."""
+async def _start_manual(
+    hass: HomeAssistant, region: str = "MNAO", locale: dict | None = None
+) -> dict:
+    """Start a user flow and pick the manual sign-in from the menu.
+
+    ``locale`` answers the country and language step Europe and Canada show;
+    without it the step's suggested defaults are accepted.
+    """
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": SOURCE_USER}
     )
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {"region": region}
     )
+    if result.get("step_id") == "locale":
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], locale or {}
+        )
+    else:
+        assert locale is None
     assert result["type"] is FlowResultType.MENU
     assert result["menu_options"] == ["auth", "auth_manual"]
     result = await hass.config_entries.flow.async_configure(
@@ -195,12 +249,97 @@ async def test_manual_paste_creates_entry(
     assert result["title"] == "Mazda (dr•••@ex•••.com)"
     assert result["result"].unique_id == _SUB
     assert result["data"]["region"] == "MNAO"
+    # A single-country region skips the locale step and stores its only pair
+    assert result["data"]["country"] == "US"
+    assert result["data"]["language"] == "en"
     # Push is on by default for a new entry
     assert result["result"].options == {"enable_push_notifications": True}
     # Same shape the OAuth callback view would have handed the flow
     external_data = mock_resolve.call_args.args[0]
     assert external_data["code"] == "auth-code"
     assert external_data["state"]["redirect_uri"] == MOBILE_REDIRECT_URI
+
+
+def _schema_defaults(result: dict) -> dict:
+    """Return ``{field: default}`` of a form's schema."""
+    return {
+        str(key): key.default() for key in result["data_schema"].schema
+    }  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("region", "suggested"),
+    [
+        # Europe asks for both, pre-selected from hass.config
+        ("MME", {"country": "AT", "language": "de"}),
+        # Canada has one country: the language only (de is not offered: en)
+        ("MCI", {"language": "en"}),
+    ],
+)
+async def test_locale_step_suggests_hass_config(
+    hass: HomeAssistant, region: str, suggested: dict
+) -> None:
+    """Europe and Canada ask for the app's country and language, pre-filled."""
+    hass.config.language = "de"
+    hass.config.country = "AT"
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"region": region}
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "locale"
+    assert _schema_defaults(result) == suggested
+
+
+@pytest.mark.parametrize(
+    ("region", "locale", "ui_locales", "country", "stored"),
+    [
+        (
+            "MME",
+            {"country": "BE", "language": "nl"},
+            "nl-BE",
+            "BE",
+            {"country": "BE", "language": "nl"},
+        ),
+        # An English speaker in Germany: Europe's canonical English, German country
+        (
+            "MME",
+            {"country": "DE", "language": "en"},
+            "en-IE",
+            "DE",
+            {"country": "DE", "language": "en"},
+        ),
+        ("MCI", {"language": "fr"}, "fr-CA", "CA", {"country": "CA", "language": "fr"}),
+    ],
+)
+async def test_locale_choice_signs_in_and_is_stored(
+    hass: HomeAssistant,
+    mock_client,
+    mock_setup_entry,
+    region: str,
+    locale: dict,
+    ui_locales: str,
+    country: str,
+    stored: dict,
+) -> None:
+    """The picked country and language reach B2C and are saved on the entry."""
+    result = await _start_manual(hass, region, locale)
+    authorize_url = result["description_placeholders"]["authorize_url"]
+    query = URL(authorize_url).query
+    assert (query["ui_locales"], query["country"]) == (ui_locales, country)
+
+    with patch(_RESOLVE_EXTERNAL_DATA, return_value=_token()):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {"callback_url": _callback_url(authorize_url, code="auth-code")},
+        )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    data = result["data"]
+    assert {key: data[key] for key in stored} == stored
 
 
 async def test_manual_reuses_authorize_url_after_error(hass: HomeAssistant) -> None:
@@ -268,9 +407,15 @@ async def test_reauth_manual_paste(hass: HomeAssistant, mock_setup_entry) -> Non
     entry = MockConfigEntry(
         domain=DOMAIN,
         unique_id=_SUB,
-        data={"auth_implementation": DOMAIN, "region": "MME", "token": dict(TOKEN)},
+        data={
+            "auth_implementation": DOMAIN,
+            "region": "MME",
+            "country": "IE",
+            "language": "en",
+            "token": dict(TOKEN),
+        },
         version=2,
-        minor_version=5,
+        minor_version=6,
     )
     entry.add_to_hass(hass)
 
@@ -495,6 +640,114 @@ async def test_reconfigure_abort_has_a_text(
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
     assert await _abort_text(hass, result) == "Reconfiguration was successful"
+
+
+async def _start_reconfigure(hass: HomeAssistant, entry: MockConfigEntry) -> dict:
+    return await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id},
+    )
+
+
+@pytest.mark.parametrize(
+    ("region", "stored", "defaults"),
+    [
+        # Country and language rows come first, push last
+        (
+            "MME",
+            {"country": "AT", "language": "de"},
+            {"country": "AT", "language": "de", "enable_push_notifications": True},
+        ),
+        # Canada: the language only
+        (
+            "MCI",
+            {"country": "CA", "language": "fr"},
+            {"language": "fr", "enable_push_notifications": True},
+        ),
+        # No choice in the region: push only
+        (
+            "MNAO",
+            {"country": "US", "language": "en"},
+            {"enable_push_notifications": True},
+        ),
+    ],
+)
+async def test_reconfigure_shows_locale_above_push(
+    hass: HomeAssistant, region: str, stored: dict, defaults: dict
+) -> None:
+    """Reconfigure offers the region's country and language rows above push."""
+    hass.config.language = "en"
+    hass.config.country = "DE"
+    entry = _entry(region, **stored)
+    entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(
+        entry, options={"enable_push_notifications": True}
+    )
+
+    result = await _start_reconfigure(hass, entry)
+
+    assert result["step_id"] == "reconfigure"
+    defaults_shown = _schema_defaults(result)
+    assert defaults_shown == defaults
+    assert list(defaults_shown) == list(defaults)
+
+
+async def test_reconfigure_offers_the_suggestion_for_an_invalid_stored_locale(
+    hass: HomeAssistant,
+) -> None:
+    """Setup sends an invalid stored pair here, so the form opens on the suggestion."""
+    hass.config.language = "de"
+    hass.config.country = "AT"
+    entry = _entry("MME", country="US", language="en")
+    entry.add_to_hass(hass)
+
+    result = await _start_reconfigure(hass, entry)
+
+    assert result["step_id"] == "reconfigure"
+    assert _schema_defaults(result) == {
+        "country": "AT",
+        "language": "de",
+        "enable_push_notifications": False,
+    }
+
+
+async def test_reconfigure_repairs_a_single_country_region(
+    hass: HomeAssistant, mock_setup_entry
+) -> None:
+    """Outside Europe and Canada, saving stores the region's only pair."""
+    entry = _entry("MNAO", country="US", language="de")
+    entry.add_to_hass(hass)
+
+    result = await _start_reconfigure(hass, entry)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"enable_push_notifications": True}
+    )
+    await hass.async_block_till_done()
+
+    assert result["reason"] == "reconfigure_successful"
+    assert (entry.data["country"], entry.data["language"]) == ("US", "en")
+
+
+async def test_reconfigure_saves_locale_and_push(
+    hass: HomeAssistant, mock_setup_entry
+) -> None:
+    """Saving stores the new country, language and push setting, then reloads."""
+    entry = _entry("MME", country="AT", language="de")
+    entry.add_to_hass(hass)
+
+    result = await _start_reconfigure(hass, entry)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {"country": "BE", "language": "fr", "enable_push_notifications": False},
+    )
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert (entry.data["country"], entry.data["language"]) == ("BE", "fr")
+    assert entry.data["token"] == TOKEN
+    assert entry.options == {"enable_push_notifications": False}
+    mock_setup_entry.assert_called()
 
 
 async def test_rejected_sign_in_abort_has_a_text(hass: HomeAssistant) -> None:

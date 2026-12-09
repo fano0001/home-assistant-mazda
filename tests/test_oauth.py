@@ -13,6 +13,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 
 from custom_components.mazda_cs import oauth
+from custom_components.mazda_cs.locales import resolve_locale
 from custom_components.mazda_cs.oauth import MazdaOAuth2Implementation
 
 
@@ -28,7 +29,7 @@ def _b2c_session(body: dict) -> MagicMock:
 
 
 async def _refresh(hass: HomeAssistant, body: dict) -> dict:
-    impl = MazdaOAuth2Implementation(hass, "MNAO")
+    impl = MazdaOAuth2Implementation(hass, "MNAO", resolve_locale("MNAO", "en", "US"))
     with patch.object(oauth.aiohttp, "ClientSession", return_value=_b2c_session(body)):
         return await impl.async_refresh_token(
             {"access_token": "a", "refresh_token": "r", "last_saved_at": 0}
