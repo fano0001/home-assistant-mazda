@@ -628,6 +628,12 @@ async def _status_position(remote: dict, alert: dict) -> tuple:
             id="alert-without-fix-falls-back",
         ),
         pytest.param(
+            _position_frame(10.0, 20.0, "20261122181828"),
+            _position_frame(-999.999999, -999.999999, "20261122193811"),
+            (10.0, -20.0, _utc(18, 18, 28)),
+            id="alert-negative-placeholder-falls-back",
+        ),
+        pytest.param(
             _position_frame(
                 999.999999, 999.999999, "20261122193811", lat_flag=1, lon_flag=1
             ),
