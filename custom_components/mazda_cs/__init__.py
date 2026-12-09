@@ -49,7 +49,6 @@ from .const import (
 from .fcm_listener import MazdaFcmListener
 from .pymazda.push._conductor import conductor_device_id_from_user_sub
 from .locales import (
-    CHOICE_REGIONS,
     async_create_confirm_locale_issue,
     async_delete_confirm_locale_issue,
     configured_locale,
@@ -717,8 +716,11 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if entry.version == 2 and entry.minor_version < 6:
         # minor_version 6: store the MyMazda country and language, which every
         # request now sends. Entries made before the choice existed get the
-        # suggestion from hass.config; where the region offers a choice, a repair
-        # asks the user to confirm it. A v1 entry is asked by its reauth instead.
+        # suggestion from hass.config. In Europe, where the suggested country may
+        # not be where the vehicle is registered, a repair asks the user to confirm
+        # it. Canada's single country cannot be wrong, and its language only
+        # changes Mazda's text, so it keeps the suggestion without asking. A v1
+        # entry is asked by its reauth instead.
         # Chore:remove confirm-locale repair in June 2027 or later:
         # only the issue call below goes (see repairs.py); storing the suggestion
         # stays.
@@ -728,7 +730,7 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             locale = suggested_locale(hass, region)
             data[CONF_COUNTRY] = locale.country
             data[CONF_LANGUAGE] = locale.language
-            if region in CHOICE_REGIONS and data.get("token"):
+            if region == "MME" and data.get("token"):
                 async_create_confirm_locale_issue(hass, entry, locale)
         hass.config_entries.async_update_entry(entry, data=data, minor_version=6)
 

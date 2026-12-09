@@ -232,25 +232,21 @@ async def test_migrate_entry_current_version_is_noop(hass: HomeAssistant) -> Non
 @pytest.mark.parametrize(
     ("region", "stored", "placeholders"),
     [
-        # Europe and Canada store the suggestion and ask the user to confirm it
+        # Europe stores the suggestion and asks the user to confirm it
         (
             "MME",
             {CONF_COUNTRY: "AT", CONF_LANGUAGE: "de"},
             {"country": "Österreich", "language": "Deutsch"},
         ),
-        (
-            "MCI",
-            {CONF_COUNTRY: "CA", CONF_LANGUAGE: "en"},
-            {"country": "Canada", "language": "English"},
-        ),
-        # A single-country region just stores its pair
+        # Canada (language only) and single-country regions just store theirs
+        ("MCI", {CONF_COUNTRY: "CA", CONF_LANGUAGE: "en"}, None),
         ("MNAO", {CONF_COUNTRY: "US", CONF_LANGUAGE: "en"}, None),
     ],
 )
 async def test_migrate_entry_v2_5_to_v2_6_stores_locale(
     hass: HomeAssistant, region: str, stored: dict, placeholders: dict | None
 ) -> None:
-    """The suggested country and language are stored; choice regions get a repair."""
+    """The suggested country and language are stored; Europe gets a repair."""
     hass.config.language = "de"
     hass.config.country = "AT"
     entry = MockConfigEntry(

@@ -1,7 +1,7 @@
 """Repairs for Mazda Connected Services.
 
 The only repair confirms the country and language that the minor_version 6
-migration stored from hass.config for an existing Europe or Canada entry.
+migration stored from hass.config for an existing Europe entry.
 
 Chore:remove confirm-locale repair in June 2027 or later
 (about six months after the release that ships it). Removal plan:
