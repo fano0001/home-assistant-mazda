@@ -8,6 +8,7 @@ import pytest
 from custom_components.mazda_cs import (
     _check_service_permissions,
     _enable_all_notify_settings,
+    _log_subscription_status,
 )
 from custom_components.mazda_cs.diagnostics import TO_REDACT_INFO
 from custom_components.mazda_cs.pymazda.connection import (
@@ -185,6 +186,69 @@ async def test_failed_permission_check_shows_only_vin_tail(caplog) -> None:
     assert "…1234" in caplog.text
     assert VIN not in caplog.text
     assert "201106933" not in caplog.text
+
+
+async def test_subscription_status_log_shows_only_vin_tail(caplog) -> None:
+    """The subscription probe names each vehicle by the VIN's last 4 only."""
+    client = MagicMock()
+    client.get_subscription_status = AsyncMock(
+        return_value={
+            "cvSubscriptions": [
+                {
+                    "vin": VIN,
+                    "subscriptions": [
+                        {
+                            "id": 15,
+                            "name": "vehicleStatus",
+                            "status": 1,
+                            "expireTime": "2026-12-19T07:59:59Z",
+                            "planName": "FREETRIAL",
+                        },
+                        {
+                            "id": 14,
+                            "name": "remoteControl",
+                            "status": 1,
+                            "expireTime": "2026-12-19T07:59:59Z",
+                            "planName": "FREETRIAL",
+                        },
+                        {"id": 3, "name": "remoteEngineStart", "status": 3},
+                        {"id": 99, "status": 7},
+                    ],
+                }
+            ]
+        }
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        await _log_subscription_status(client)
+
+    lines = [r.getMessage() for r in caplog.records]
+    assert lines == [
+        "Subscriptions for vehicle …1234: "
+        "subscribed (FREETRIAL, expireTime 2026-12-19T07:59:59Z): "
+        "vehicleStatus, remoteControl; "
+        "not offered: remoteEngineStart; "
+        "status 7: 99"
+    ]
+    assert VIN not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "result",
+    [Exception("boom"), {"resultCode": "200S00"}, {"cvSubscriptions": None}],
+)
+async def test_subscription_status_probe_never_raises(caplog, result) -> None:
+    """A failed or unexpected response is logged, not raised: setup goes on."""
+    client = MagicMock()
+    if isinstance(result, Exception):
+        client.get_subscription_status = AsyncMock(side_effect=result)
+    else:
+        client.get_subscription_status = AsyncMock(return_value=result)
+
+    with caplog.at_level(logging.DEBUG):
+        await _log_subscription_status(client)
+
+    assert "getSubscriptionStatus" in caplog.text
 
 
 @pytest.mark.parametrize("via_fis", [True, False])

@@ -205,6 +205,49 @@ async def _check_service_permissions(
     return status_alert_available, health_report_available
 
 
+# getSubscriptionStatus `status`, as the app (10.1.0) reads it: 2 is
+# isUnsubscribed(); 3 hides the service from the menu (not offered for the car).
+_SUBSCRIPTION_STATUS_LABELS = {1: "subscribed", 2: "unsubscribed", 3: "not offered"}
+
+
+async def _log_subscription_status(client: MazdaAPI) -> None:
+    """Log the account's subscriptions at debug level; never raises.
+
+    Diagnostic only: nothing reads the result. Collects what Mazda returns for
+    an active and a lapsed Connected Services subscription before any handling
+    is built on it. Runs only when debug logging is on, so it costs no request
+    otherwise.
+    """
+    try:
+        response = await with_timeout(client.get_subscription_status())
+    except Exception as ex:  # noqa: BLE001
+        _LOGGER.debug("getSubscriptionStatus failed: %s", ex)
+        return
+    vehicles = response.get("cvSubscriptions")
+    if not isinstance(vehicles, list):
+        _LOGGER.debug(
+            "getSubscriptionStatus: no cvSubscriptions list; keys=%s",
+            sorted(response),
+        )
+        return
+    for vehicle in vehicles:
+        # One line per vehicle, services grouped by status (and plan/expiry);
+        # the connection's payload log above it holds every field.
+        groups: dict[str, list[str]] = {}
+        for sub in vehicle.get("subscriptions") or []:
+            status = sub.get("status")
+            label = _SUBSCRIPTION_STATUS_LABELS.get(status, f"status {status}")
+            if sub.get("expireTime") or sub.get("planName"):
+                label += f" ({sub.get('planName')}, expireTime {sub.get('expireTime')})"
+            groups.setdefault(label, []).append(str(sub.get("name") or sub.get("id")))
+        _LOGGER.debug(
+            "Subscriptions for vehicle %s: %s",
+            tail(vehicle.get("vin")),
+            "; ".join(f"{label}: {', '.join(names)}" for label, names in groups.items())
+            or "none",
+        )
+
+
 async def _enable_all_notify_settings(client: MazdaAPI, vehicles: list) -> None:
     """Ensure all notification toggles are enabled for each vehicle.
 
@@ -620,6 +663,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: MazdaConfigEntry) -> boo
         )
     except Exception as ex:
         _LOGGER.warning("Mazda attach failed; vehicle status will be unavailable: %s", ex)
+
+    # Before the first refresh: if a lapsed subscription makes that refresh
+    # fail, setup stops there, and this is the case worth logging.
+    if _LOGGER.isEnabledFor(logging.DEBUG):
+        await _log_subscription_status(mazda_client)
 
     # Fetch initial data so we have data when entities subscribe
     await coordinator.async_config_entry_first_refresh()

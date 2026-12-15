@@ -605,6 +605,17 @@ class Controller:  # noqa: D101
             needs_auth=True,
         )
 
+    async def get_subscription_status(self):  # noqa: D102
+        # Account-wide: the app (10.1.0) sends only internaluserid, no VIN.
+        post_body = {"internaluserid": "__INTERNAL_ID__"}
+        return await self.connection.api_request(
+            "POST",
+            "remoteServices/getSubscriptionStatus/v4",
+            body_dict=post_body,
+            needs_keys=True,
+            needs_auth=True,
+        )
+
     async def get_inbox_list(
         self,
         internal_vin_list,

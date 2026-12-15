@@ -704,6 +704,17 @@ class Client:  # noqa: D101
             return json.loads(base64.b64decode(encoded))
         return {}
 
+    async def get_subscription_status(self):  # noqa: D102
+        """Fetch the account's Connected Services subscriptions.
+
+        Returns the raw getSubscriptionStatus/v4 response. Per the app's model it
+        holds ``cvSubscriptions``: one entry per vehicle (``vin``) with a
+        ``subscriptions`` list of ``{id, name, status, expireTime, planId,
+        planName, hideFlag}``; the app treats ``status == 2`` as unsubscribed.
+        Not yet seen live.
+        """
+        return await self.controller.get_subscription_status()
+
     # Currently unused: remote-command results arrive via FCM push (see
     # fcm_listener.py), which replaced the inbox-polling path. Kept as the
     # client-layer entry point to getInboxList for possible future use.
