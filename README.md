@@ -202,6 +202,16 @@ Even if you pull to refresh in mymazda, the latest timestamp for vehicle status 
 ## Multiple Devices Detected
 Each MyMazda account can only be signed into one device at a time. To use the integration and the MyMazda app simultaneously, a secondary driver account can be created just for Home Assistant and provide access to the vehicle.
 
+## What happens when my Connected Services subscription or trial ends?
+Mazda stops serving the vehicle and un-enrolls it from Connected Services. The integration then:
+
+* Marks the vehicle's entities unavailable and logs a warning once. Other vehicles on the account keep updating.
+* Shows a repair in **Settings → System → Repairs** only when no vehicle on the account is active.
+
+The integration doesn't check whether the subscription comes back. If you renew it in the MyMazda app, reload the integration afterwards.
+
+After a reload or restart, the lapsed vehicle is left out, so its device stays behind with nothing providing it. You can delete it from the device page; if you renew later and reload, it comes back.
+
 ## Why is "Tire pressure last updated" off by an hour or in the future?
 Mazda sends this time from the vehicle's clock, without a time zone, and the integration reads it in Home Assistant's time zone. If the vehicle's clock is incorrect, for example not changed for daylight saving time, the sensor is off by the same amount. Update the clock in the vehicle and the next drive's reading will be correct. A vehicle in another time zone than Home Assistant is affected the same way. Other "last updated" sensors don't use the vehicle's clock.
 

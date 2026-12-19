@@ -127,6 +127,10 @@
                     }
                 }
             }
+        },
+        "no_active_vehicle": {
+            "title": "Connected Services is not active for any vehicle on {title}",
+            "description": "Mazda reports that no vehicle on **{title}** is enrolled in an active Connected Services subscription, so there is no vehicle data to show. This happens when a subscription or free trial ends.\n\nAfter renewing the subscription in the MyMazda app, reload the integration; this repair then clears."
         }
     },
     "entity": {

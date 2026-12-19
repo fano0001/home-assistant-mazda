@@ -29,6 +29,7 @@ from homeassistant.helpers import (
     config_validation as cv,
     device_registry as dr,
     entity_registry as er,
+    issue_registry as ir,
 )
 
 from homeassistant.helpers.device_registry import DeviceInfo
@@ -59,6 +60,7 @@ from .pymazda.client import Client as MazdaAPI
 from .pymazda.connection import mask_email, tail
 from .pymazda.exceptions import (
     MazdaConnectionException,
+    MazdaInvalidInputException,
     MazdaRateLimitException,
     MazdaTermsNotAcceptedException,
 )
@@ -129,6 +131,24 @@ def image_refresh_interval(
         )
         return None
     return IMAGE_RETRY_INTERVAL
+
+
+# Vehicle dict key: Connected Services stopped serving this vehicle mid-session
+# (lapsed subscription). It keeps its slot, since entities find their vehicle by
+# position in coordinator.data, but is no longer polled; entities are unavailable.
+# Nothing checks whether it comes back: an owner who renews reloads the entry,
+# and one who subscribes only some vehicles is not asked about the others.
+VEHICLE_INACTIVE = "connectedServicesInactive"
+
+# Repairs issue raised only when no vehicle on the account is active, i.e. the
+# integration has nothing to show. One inactive vehicle beside an active one is
+# logged once instead.
+ISSUE_NO_ACTIVE_VEHICLE = "no_active_vehicle"
+
+
+def no_active_vehicle_issue_id(entry_id: str) -> str:
+    """Return the issue id of an entry's no-active-vehicle repair."""
+    return f"{ISSUE_NO_ACTIVE_VEHICLE}_{entry_id}"
 
 
 async def with_timeout(task, timeout_seconds=30):
@@ -246,6 +266,109 @@ async def _log_subscription_status(client: MazdaAPI) -> None:
             "; ".join(f"{label}: {', '.join(names)}" for label, names in groups.items())
             or "none",
         )
+
+
+async def _vehicle_lapsed(client: MazdaAPI, vin: str) -> bool:
+    """Return True if Connected Services confirms it no longer serves ``vin``.
+
+    Asked after a 400C04, which is a general input error: only a vehicle Mazda
+    reports as not enrolled or not subscribed counts as lapsed. A failed check is
+    no confirmation.
+    """
+    try:
+        activity = await with_timeout(client.get_connected_services_activity())
+    except Exception as ex:  # noqa: BLE001
+        _LOGGER.debug("Connected Services check failed: %s", ex)
+        return False
+    return activity.get(vin) is False
+
+
+async def _async_poll_vehicles(client: MazdaAPI, vehicles: list[dict]) -> list[dict]:
+    """Fetch the status of each active vehicle; return the ones entities can show.
+
+    Requests run one at a time: Mazda can refuse simultaneous requests for one
+    account. A vehicle refused with 400C04 that Connected Services no longer
+    serves is marked inactive and the others keep updating; any other error
+    fails the update as before.
+
+    Only vehicles with a status are returned. One that lapsed before its first
+    status never gets one and stays out. One that lapsed later keeps its slot and
+    last status, because entities find their vehicle by position, so the list is
+    the same from the first successful update until the entry reloads.
+    """
+    for vehicle in vehicles:
+        if vehicle.get(VEHICLE_INACTIVE):
+            continue
+        try:
+            vehicle["status"] = await with_timeout(
+                client.get_vehicle_status(vehicle["id"])
+            )
+            # If vehicle is electric, get additional EV-specific status info
+            if vehicle["isElectric"]:
+                vehicle["evStatus"] = await with_timeout(
+                    client.get_ev_vehicle_status(vehicle["id"])
+                )
+                vehicle["hvacSetting"] = await with_timeout(
+                    client.get_hvac_setting(vehicle["id"])
+                )
+        except MazdaInvalidInputException:
+            if not await _vehicle_lapsed(client, vehicle["vin"]):
+                raise
+            vehicle[VEHICLE_INACTIVE] = True
+            _LOGGER.warning(
+                "Connected Services is no longer active for vehicle %s, so Mazda "
+                "refuses its status; its entities are unavailable. If it is "
+                "renewed, reload the integration.",
+                tail(vehicle["vin"]),
+            )
+    return [vehicle for vehicle in vehicles if "status" in vehicle]
+
+
+def _log_unenrolled_vehicles(unenrolled: list, vehicles: list[dict]) -> None:
+    """Log once per load each vehicle skipped as not enrolled.
+
+    A warning only when no vehicle is active, alongside the repair. Beside an
+    active vehicle it is info: subscribing only some vehicles is a choice.
+    """
+    level = (
+        logging.INFO
+        if any(not v.get(VEHICLE_INACTIVE) for v in vehicles)
+        else logging.WARNING
+    )
+    for vin in unenrolled:
+        _LOGGER.log(
+            level,
+            "Vehicle %s is on the Mazda account but not enrolled in Connected "
+            "Services, so it is skipped. If it is renewed, reload the "
+            "integration.",
+            tail(vin),
+        )
+
+
+def _update_no_active_vehicle_issue(
+    hass: HomeAssistant, entry: ConfigEntry, vehicles: list[dict], unenrolled: list
+) -> None:
+    """Raise the repair when the account lists vehicles but none is active.
+
+    ``vehicles`` is every enrolled vehicle, polled or not. Clears the repair as
+    soon as one vehicle is active. An account with no vehicles at all is a
+    different problem and gets no repair.
+    """
+    issue_id = no_active_vehicle_issue_id(entry.entry_id)
+    if (vehicles or unenrolled) and all(v.get(VEHICLE_INACTIVE) for v in vehicles):
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            issue_id,
+            is_fixable=False,
+            # Setup raises it again while the condition holds.
+            is_persistent=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key=ISSUE_NO_ACTIVE_VEHICLE,
+            translation_placeholders={"title": entry.title},
+        )
+    else:
+        ir.async_delete_issue(hass, DOMAIN, issue_id)
 
 
 async def _enable_all_notify_settings(client: MazdaAPI, vehicles: list) -> None:
@@ -443,31 +566,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: MazdaConfigEntry) -> boo
         """Fetch data from Mazda API."""
         try:
             vehicles = await with_timeout(mazda_client.get_vehicles())
-
-            # The Mazda API can throw an error when multiple simultaneous requests are
-            # made for the same account, so we can only make one request at a time here
             for vehicle in vehicles:
                 vehicle["region"] = region
                 vehicle["enableDevSensors"] = entry.options.get(
                     CONF_ENABLE_DEV_SENSORS, False
                 )
 
-                vehicle["status"] = await with_timeout(
-                    mazda_client.get_vehicle_status(vehicle["id"])
-                )
+            polled = await _async_poll_vehicles(mazda_client, vehicles)
+            _update_no_active_vehicle_issue(
+                hass, entry, vehicles, mazda_client.unenrolled_vins
+            )
 
-                # If vehicle is electric, get additional EV-specific status info
-                if vehicle["isElectric"]:
-                    vehicle["evStatus"] = await with_timeout(
-                        mazda_client.get_ev_vehicle_status(vehicle["id"])
-                    )
-                    vehicle["hvacSetting"] = await with_timeout(
-                        mazda_client.get_hvac_setting(vehicle["id"])
-                    )
+            entry.runtime_data.vehicles = polled
 
-            entry.runtime_data.vehicles = vehicles
-
-            return vehicles
+            return polled
         except MazdaTermsNotAcceptedException as ex:
             raise UpdateFailed(
                 "Please accept the terms of service in the MyMazda app and try again"
@@ -505,6 +617,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: MazdaConfigEntry) -> boo
         vehicles = coordinator.data or []
         result = []
         for vehicle in vehicles:
+            if vehicle.get(VEHICLE_INACTIVE):
+                result.append(None)
+                continue
             try:
                 health = await with_timeout(
                     mazda_client.get_health_report(vehicle["id"])
@@ -672,6 +787,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: MazdaConfigEntry) -> boo
     # Fetch initial data so we have data when entities subscribe
     await coordinator.async_config_entry_first_refresh()
 
+    _log_unenrolled_vehicles(mazda_client.unenrolled_vins, coordinator.data or [])
+
     # Verify the account has vehicle status-alert permission for each vehicle.
     # Missing permission keeps the coordinator at the degraded 3-min poll interval;
     # otherwise the FCM listener is allowed to promote it to 6 min once MCS is connected.
@@ -791,6 +908,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: MazdaConfigEntry) -> bo
 
     if unload_ok:
         entry_data: MazdaEntryData = entry.runtime_data
+        # Setup raises it again if the condition still holds.
+        ir.async_delete_issue(hass, DOMAIN, no_active_vehicle_issue_id(entry.entry_id))
 
         # Detach the Mazda API session when unloading while HA is running (covers
         # both reload and explicit removal).  Skip on HA shutdown/restart so we
@@ -830,6 +949,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     )
 
     async_delete_confirm_locale_issue(hass, entry.entry_id)
+    ir.async_delete_issue(hass, DOMAIN, no_active_vehicle_issue_id(entry.entry_id))
 
     creds = entry.data.get(CONF_FCM_CREDENTIALS) or {}
     fid = creds.get("fid")
@@ -848,6 +968,23 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
                 security_token=security_token,
                 fcm_token=token,
             )
+
+
+async def async_remove_config_entry_device(
+    hass: HomeAssistant, entry: MazdaConfigEntry, device_entry: dr.DeviceEntry
+) -> bool:
+    """Allow deleting a vehicle's device unless it is loaded this session.
+
+    A vehicle that is no longer enrolled (lapsed subscription) is left out at
+    setup, so its device and entities stay behind with nothing providing them.
+    If the vehicle is renewed, the next load creates the device again.
+    """
+    vins = {value for domain, value in device_entry.identifiers if domain == DOMAIN}
+    entry_data = getattr(entry, "runtime_data", None)
+    if entry_data is None:
+        return True
+    loaded = {vehicle["vin"] for vehicle in entry_data.coordinator.data or []}
+    return not vins & loaded
 
 
 class MazdaEntity(CoordinatorEntity):
@@ -873,6 +1010,11 @@ class MazdaEntity(CoordinatorEntity):
     def data(self):
         """Shortcut to access coordinator data for the entity."""
         return self.coordinator.data[self.index]
+
+    @property
+    def available(self) -> bool:
+        """Unavailable once Connected Services stopped serving the vehicle."""
+        return super().available and not self.data.get(VEHICLE_INACTIVE)
 
     @property
     def vehicle_name(self):

@@ -55,6 +55,16 @@ class MazdaRequestInProgressException(MazdaException):
     """
 
 
+class MazdaInvalidInputException(MazdaException):
+    """Raised when Mazda answers 400C04 ("Please check the input and try again").
+
+    A general input error, but seen live (MNAO, 2026-12-19) on every
+    getVehicleStatus once the vehicle's Connected Services trial had ended. The
+    coordinator then checks whether the vehicle is still active. A MazdaException
+    so every other caller handles it as before.
+    """
+
+
 class MazdaSessionExpiredException(Exception):
     """Raised when server reports a session conflict (600100 — multi-device login).
 

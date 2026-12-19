@@ -20,6 +20,7 @@ from .exceptions import (
     MazdaConfigException,
     MazdaConnectionException,
     MazdaException,
+    MazdaInvalidInputException,
     MazdaRateLimitException,
     MazdaRequestInProgressException,
     MazdaSessionExpiredException,
@@ -674,6 +675,14 @@ class Connection:
         elif response_json.get("extraCode") == "400C01":
             raise MazdaTermsNotAcceptedException(
                 "Please accept the terms of service in the MyMazda app and try again"
+            )
+        elif response_json.get("extraCode") == "400C04" or str(
+            response_json.get("error", "")
+        ).endswith("(400C04)"):
+            # Seen live only as the "error" text; extraCode is checked too, as
+            # for 400C01. Same message as the generic case below.
+            raise MazdaInvalidInputException(
+                "Request failed: " + str(response_json.get("error", "400C04"))
             )
         elif "error" in response_json:
             raise MazdaException("Request failed: " + response_json["error"])

@@ -9,6 +9,13 @@ from .exceptions import MazdaConfigException
 
 _LOGGER = logging.getLogger(__name__)
 
+# vehicleFlags.vinRegistStatus of an enrolled vehicle (app: isEnrolled(); 1 and 2
+# are isCVNotEnrolled()). A lapsed Connected Services trial drops it to 1.
+_ENROLLED = 3
+# getSubscriptionStatus service id of vehicleStatus; status 1 = subscribed.
+_VEHICLE_STATUS_SERVICE_ID = 15
+_SUBSCRIBED = 1
+
 
 def _parse_occurrence_date(value):
     """Parse a Mazda OccurrenceDate ("YYYYMMDDHHMMSS") as UTC, or None if absent/malformed."""
@@ -205,6 +212,9 @@ class Client:  # noqa: D101
         self._iso_locale = iso_locale or self._locale
         self._use_cached_vehicle_list = use_cached_vehicle_list
         self._cached_vehicle_list = None
+        # VINs the last getVecBaseInfos listed but get_vehicles skipped as not
+        # enrolled (e.g. a lapsed subscription).
+        self.unenrolled_vins: list[str] = []
         self._cached_state = {}
         self._session_id = None
         self._fcm_token: str | None = None  # stored so re-attach (600100 recovery) reuses it
@@ -256,13 +266,15 @@ class Client:  # noqa: D101
         vec_base_infos_response = await self.controller.get_vec_base_infos()
 
         vehicles = []
+        unenrolled_vins = []
         for i, current_vec_base_info in enumerate(
             vec_base_infos_response.get("vecBaseInfos")
         ):
             current_vehicle_flags = vec_base_infos_response.get("vehicleFlags")[i]
 
             # Ignore vehicles which are not enrolled in Mazda Connected Services
-            if current_vehicle_flags.get("vinRegistStatus") != 3:
+            if current_vehicle_flags.get("vinRegistStatus") != _ENROLLED:
+                unenrolled_vins.append(current_vec_base_info.get("vin"))
                 continue
 
             other_veh_info = json.loads(
@@ -332,9 +344,41 @@ class Client:  # noqa: D101
 
             vehicles.append(vehicle)
 
+        self.unenrolled_vins = unenrolled_vins
         if self._use_cached_vehicle_list:
             self._cached_vehicle_list = vehicles
         return vehicles
+
+    async def get_connected_services_activity(self) -> dict[str, bool]:
+        """Map each VIN on the account to whether Connected Services serves it.
+
+        A vehicle is inactive when it is not enrolled, or when getSubscriptionStatus
+        reports its vehicleStatus service as anything but subscribed: after a
+        lapse, all services read 3, and enrollment may not drop at the same moment.
+        A failed or missing subscription answer leaves enrollment to decide.
+        """
+        response = await self.controller.get_vec_base_infos()
+        flags = response.get("vehicleFlags") or []
+        activity = {
+            info.get("vin"): i < len(flags)
+            and flags[i].get("vinRegistStatus") == _ENROLLED
+            for i, info in enumerate(response.get("vecBaseInfos") or [])
+        }
+        try:
+            subscriptions = await self.controller.get_subscription_status()
+        except Exception as ex:  # noqa: BLE001
+            _LOGGER.debug("getSubscriptionStatus failed: %s", ex)
+            return activity
+        for vehicle in subscriptions.get("cvSubscriptions") or []:
+            vin = vehicle.get("vin")
+            for sub in vehicle.get("subscriptions") or []:
+                if (
+                    sub.get("id") == _VEHICLE_STATUS_SERVICE_ID
+                    and sub.get("status") != _SUBSCRIBED
+                    and vin in activity
+                ):
+                    activity[vin] = False
+        return activity
 
     async def get_vehicle_status(self, vehicle_id):  # noqa: D102
         vehicle_status_response = await self.controller.get_vehicle_status(vehicle_id)
